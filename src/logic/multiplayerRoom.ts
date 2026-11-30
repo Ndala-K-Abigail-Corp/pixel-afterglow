@@ -1679,6 +1679,10 @@ export function applyReturnRoomToWaiting(
     if (room.ticTacToeState.winnerUid) {
       winnerNames = [room.players[room.ticTacToeState.winnerUid]?.nickname || 'Player'];
     }
+  } else if (winnerNames.length === 0 && room.snakeMatchResult) {
+    isDraw = room.snakeMatchResult.isDraw;
+    winnerNames = room.snakeMatchResult.winnerUids
+      .map((u) => room.players[u]?.nickname || 'Player');
   }
 
   const summaryText =
@@ -1718,6 +1722,7 @@ export function applyReturnRoomToWaiting(
     currentTurnUid: null,
     ticTacToeState: null,
     memoryMatchState: null,
+    snakeMatchResult: null,
     startedAt: null,
     completedAt: null,
     lastActivityAt: nowMs,
@@ -1741,7 +1746,8 @@ export async function returnRoomToWaiting(
     if (!snap.exists()) {
       throw new MultiplayerRoomError('ROOM_NOT_FOUND', MULTIPLAYER_USER_MESSAGES.ROOM_NOT_FOUND);
     }
-    const current = parseFirestoreRoomDocument(snap.data());
+    const raw = snap.data();
+    const current = parseFirestoreRoomDocument(raw, normalizedCode) ?? raw;
     const next = applyReturnRoomToWaiting(current, user.uid, summary, Date.now());
     tx.set(roomRef, next);
     return next;

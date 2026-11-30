@@ -14,6 +14,7 @@ import { AuthProvider } from '../context/AuthContext';
 import { SnakeMultiplayerView } from '../components/game/SnakeMultiplayerView';
 import {
   applyPlayerJoinOrReconnect,
+  applyReturnRoomToWaiting,
   buildInitialRoomDocument,
 } from './multiplayerRoom';
 import {
@@ -23,6 +24,8 @@ import {
   type MultiplayerSnakeArenaState,
 } from '../backend/snakeRealtimeEngine';
 import {
+  advanceVisualSnakeFrame,
+  MAX_VISUAL_PREDICTION_TICKS,
   shouldAcceptAuthoritativeSnakeState,
   shouldPublishSnakeSnapshot,
   type PublishedSnakeArenaDoc,
@@ -200,25 +203,84 @@ describe('Multiplayer Snake — Host-Authoritative Sync, Non-Host Inputs & Winne
     ).toBe(false);
   });
 
-  it('publishes snapshots on turns, apples, eliminations, completion, and periodic cadence without excessive writes', () => {
+  it('publishes every authoritative tick for smooth coalesced sync and advances bounded visual frames without altering outcomes', () => {
     const room = buildInProgressSnakeRoom(1710000000000);
     const tick0 = createSharedMultiplayerSnakeArenaFromRoom(room);
     const tick1 = stepMultiplayerSnakeTick(tick0);
     const tick2 = stepMultiplayerSnakeTick(tick1);
 
-    // Initial state always publishes
+    // Every tick is eligible for coalesced publishing (in-flight coalescer prevents backlog)
     expect(shouldPublishSnakeSnapshot(null, tick0)).toBe(true);
-    // Straight cruising on odd tick 1 skips write
-    expect(shouldPublishSnakeSnapshot(tick0, tick1)).toBe(false);
-    // Even tick 2 publishes on cadence
+    expect(shouldPublishSnakeSnapshot(tick0, tick1)).toBe(true);
     expect(shouldPublishSnakeSnapshot(tick1, tick2)).toBe(true);
-    // Turn on odd tick publishes immediately
     const turned = stepMultiplayerSnakeTick(queueMultiplayerSnakeDirection(tick2, 'host-1', 'down'));
     expect(shouldPublishSnakeSnapshot(tick2, turned)).toBe(true);
-    // Match completion always publishes immediately
     expect(
       shouldPublishSnakeSnapshot(tick1, { ...tick1, status: 'completed', winnerUids: ['host-1'] })
     ).toBe(true);
+
+    // Bounded visual dead-reckoning advances alive snake heads smoothly up to MAX_VISUAL_PREDICTION_TICKS
+    const visual1 = advanceVisualSnakeFrame(tick0, 1, { uid: 'guest-2', direction: 'up' });
+    expect(visual1.tick).toBe(tick0.tick);
+    expect(visual1.status).toBe('in_progress');
+    expect(visual1.apples).toEqual(tick0.apples);
+    expect(visual1.winnerUids).toEqual([]);
+    expect(visual1.snakes['guest-2'].direction).toBe('up');
+    expect(visual1.snakes['guest-2'].segments[0]).not.toEqual(tick0.snakes['guest-2'].segments[0]);
+
+    // Clamps strictly at MAX_VISUAL_PREDICTION_TICKS even if called with a larger step count
+    const visualClamped = advanceVisualSnakeFrame(tick0, MAX_VISUAL_PREDICTION_TICKS + 5);
+    const visualAtMax = advanceVisualSnakeFrame(tick0, MAX_VISUAL_PREDICTION_TICKS);
+    expect(visualClamped.snakes['host-1'].segments).toEqual(visualAtMax.snakes['host-1'].segments);
+  });
+
+  it('returns a completed Snake session to the waiting room with the same code, lets a new player join between rounds, and rejects joins once ended', () => {
+    const base = buildInProgressSnakeRoom(1710000000000);
+    const completedRoom: MultiplayerRoomDocument = {
+      ...base,
+      status: 'completed',
+      completedAt: 1710000050000,
+      snakeMatchResult: {
+        sessionId: 'snake_SYNC88_r1_1710000001000',
+        roundNumber: 1,
+        winnerUids: ['host-1'],
+        isDraw: false,
+        scores: { 'host-1': 30, 'guest-2': 10 },
+        completedAt: 1710000050000,
+      },
+    };
+
+    // Return to waiting room preserves session code & participants, clears snakeMatchResult, increments round
+    const waitingRound2 = applyReturnRoomToWaiting(completedRoom, 'host-1', undefined, 1710000055000);
+    expect(waitingRound2.status).toBe('waiting');
+    expect(waitingRound2.roomCode).toBe('SYNC88');
+    expect(waitingRound2.roundNumber).toBe(2);
+    expect(waitingRound2.snakeMatchResult).toBeNull();
+    expect(waitingRound2.lastCompletedRound?.winnerNames).toEqual(['HostPlayer']);
+    expect(waitingRound2.playerOrder).toEqual(['host-1', 'guest-2']);
+
+    // New player joins between rounds using the EXACT same session code
+    const withPlayer3 = applyPlayerJoinOrReconnect({
+      room: waitingRound2,
+      uid: 'guest-3',
+      nickname: 'ThirdSnake',
+      expectedGameType: 'snake',
+      nowMs: 1710000060000,
+    });
+    expect(withPlayer3.roomCode).toBe('SYNC88');
+    expect(withPlayer3.playerOrder).toEqual(['host-1', 'guest-2', 'guest-3']);
+
+    // Ended (closed) session rejects any further joins
+    const closedSession: MultiplayerRoomDocument = { ...withPlayer3, status: 'closed' };
+    expect(() =>
+      applyPlayerJoinOrReconnect({
+        room: closedSession,
+        uid: 'guest-4',
+        nickname: 'LatePlayer',
+        expectedGameType: 'snake',
+        nowMs: 1710000070000,
+      })
+    ).toThrow(/closed/i);
   });
 
   it('non-host submits only its own steering inputs and renders authoritative host state including synchronized winner', async () => {

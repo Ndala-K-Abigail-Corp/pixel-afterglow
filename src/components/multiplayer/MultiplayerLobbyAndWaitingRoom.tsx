@@ -50,12 +50,8 @@ import type {
   InvitationValidationState,
 } from '../../hooks/useMultiplayerRoom';
 import { useAudio } from '../../context/AudioContext';
-import { useAuth } from '../../context/AuthContext';
-import {
-  subscribeToUserArcadeRooms,
-  startArcadeRoomGameSession,
-} from '../../logic/arcadeRooms';
-import type { PersistentArcadeRoom } from '../../types/arcadeRoom';
+import { ArcadeLevelBadge } from '../common/ArcadeLevelBadge';
+import { usePlayerLevelBadges } from '../../hooks/usePlayerLevelBadges';
 
 export interface MultiplayerLobbyAndWaitingRoomProps {
   gameType: MultiplayerGameType;
@@ -124,19 +120,7 @@ export const MultiplayerLobbyAndWaitingRoom: React.FC<
   onClearError,
 }) => {
   const { playClick } = useAudio();
-  const { uid: authUid, profile: authProfile, isSignedInAccount } = useAuth();
-  const [myPersistentRooms, setMyPersistentRooms] = useState<PersistentArcadeRoom[]>([]);
-
-  useEffect(() => {
-    if (!isSignedInAccount || !authUid || room) {
-      setMyPersistentRooms([]);
-      return;
-    }
-    const unsub = subscribeToUserArcadeRooms(authUid, {
-      onData: (items) => setMyPersistentRooms(items),
-    });
-    return () => unsub();
-  }, [isSignedInAccount, authUid, room]);
+  const levelBadges = usePlayerLevelBadges(room?.playerOrder ?? []);
 
   // Detect invitation code either from hook prop or directly from browser URL
   const initialInvitedCode = (() => {
@@ -593,12 +577,18 @@ export const MultiplayerLobbyAndWaitingRoom: React.FC<
                       {player.symbol ?? `P${index + 1}`}
                     </div>
                     <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="font-bold text-sm text-[#FFF0D7] truncate">
                           {player.nickname}
                         </span>
+                        <ArcadeLevelBadge
+                          level={levelBadges[player.uid]?.level}
+                          title={levelBadges[player.uid]?.title}
+                          size="xs"
+                          testId={`waiting-player-level-${index}`}
+                        />
                         {isMe && (
-                          <span className="px-1.5 py-0.5 rounded bg-[#56E0CB]/20 text-[#56E0CB] text-[10px] font-bold">
+                          <span className="px-1.5 py-0.5 rounded bg-[#56E0CB]/20 text-[#56E0CB] text-[10px] font-bold shrink-0">
                             YOU
                           </span>
                         )}
@@ -766,89 +756,12 @@ export const MultiplayerLobbyAndWaitingRoom: React.FC<
     );
   }
 
-  // LOBBY ENTRY VIEW (Create or Join Room — Registered users see My Arcade Rooms first)
+  // LOBBY ENTRY VIEW (Direct Create Session or Join with Session Code)
   return (
     <div
       className="bg-[#292342]/90 border-2 border-[#56E0CB]/30 rounded-2xl p-4 sm:p-6 max-w-xl mx-auto shadow-[0_0_30px_rgba(23,19,41,0.6)]"
       data-testid="multiplayer-lobby-entry"
     >
-      {/* Registered Player: Select Existing Persistent Virtual Arcade Room First */}
-      {isSignedInAccount && authProfile && myPersistentRooms.length > 0 && (
-        <div
-          className="mb-5 p-3.5 rounded-xl bg-[#171329] border border-[#56E0CB]/45 space-y-2.5"
-          data-testid="lobby-my-arcade-rooms"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-['Press_Start_2P'] text-[9px] text-[#56E0CB] uppercase">
-              My Arcade Rooms ({myPersistentRooms.length})
-            </span>
-            <span className="text-[11px] text-[#FFF0D7]/60">Select an existing room</span>
-          </div>
-          <div className="space-y-1.5 max-h-40 overflow-y-auto arcade-scrollbar">
-            {myPersistentRooms.slice(0, 5).map((arcRoom) => (
-              <div
-                key={arcRoom.id}
-                className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#201A36] border border-[#3D345F]"
-              >
-                <div className="min-w-0">
-                  <p className="text-xs font-bold text-[#FFF0D7] truncate">{arcRoom.name}</p>
-                  <p className="text-[10px] text-[#FFF0D7]/60">
-                    Code {arcRoom.inviteCode} · {arcRoom.memberUids.length} member{arcRoom.memberUids.length === 1 ? '' : 's'}
-                  </p>
-                </div>
-                {arcRoom.activeSessionRoomCode ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      playClick();
-                      void onJoinRoom({
-                        roomCode: arcRoom.activeSessionRoomCode!,
-                        nickname: authProfile.username,
-                      });
-                    }}
-                    className="px-2.5 py-1.5 rounded-lg bg-[#56E0CB] text-[#171329] text-[11px] font-bold shrink-0 cursor-pointer"
-                  >
-                    Join Active
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      playClick();
-                      void (async () => {
-                        try {
-                          const { roomCode } = await startArcadeRoomGameSession({
-                            arcadeRoomId: arcRoom.id,
-                            gameType,
-                            cardCount:
-                              gameType === 'memory-match'
-                                ? memorySettingsDraft.cardCount
-                                : undefined,
-                            hostNickname: authProfile.username,
-                          });
-                          await onJoinRoom({
-                            roomCode,
-                            nickname: authProfile.username,
-                          });
-                        } catch (err) {
-                          setLocalValidationError(
-                            err instanceof Error
-                              ? err.message
-                              : 'Could not launch game session in this arcade room.'
-                          );
-                        }
-                      })();
-                    }}
-                    className="px-2.5 py-1.5 rounded-lg bg-[#FFC66D] text-[#171329] text-[11px] font-bold shrink-0 cursor-pointer"
-                  >
-                    Launch {gameTitle}
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
       {/* Create vs Join Toggle */}
       <div className="grid grid-cols-2 gap-2 p-1.5 bg-[#171329] rounded-xl border border-[#FFF0D7]/10 mb-5">
         <button

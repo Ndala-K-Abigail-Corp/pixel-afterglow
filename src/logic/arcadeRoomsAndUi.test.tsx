@@ -210,15 +210,15 @@ describe('Persistent Arcade Rooms, Board-Anchored Pixel Reactions, Country UI & 
     expect(onOpenAuth).toHaveBeenCalledTimes(1);
   });
 
-  it('displays the footer ONLY on the homepage and removes it on game and arcade room views', async () => {
+  it('displays the footer ONLY on the homepage and removes it on non-home views', async () => {
     render(<App />);
     // Homepage shows footer
     expect(document.querySelector('footer')).toBeTruthy();
 
-    // Navigate to Arcade Rooms via mobile hamburger menu -> footer is removed (lazy-loaded view)
+    // Navigate to Leaderboard via mobile hamburger menu -> footer is removed (lazy-loaded view)
     fireEvent.click(screen.getByTestId('navbar-hamburger-btn'));
-    fireEvent.click(screen.getByTestId('mobile-menu-arcade-rooms-btn'));
-    expect(await screen.findByTestId('arcade-rooms-directory')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('mobile-menu-leaderboard-btn'));
+    expect(await screen.findByText(/Leaderboard/i)).toBeTruthy();
     expect(document.querySelector('footer')).toBeNull();
   });
 });

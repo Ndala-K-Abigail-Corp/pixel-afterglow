@@ -3,9 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { subscribeToUserArcadeRooms } from '../logic/arcadeRooms';
 import {
   createEmptyMultiplayerGameStats,
   createEmptyPrivateSinglePlayerRecords,
@@ -15,6 +14,7 @@ import {
 } from '../logic/gameHistory';
 import {
   calculateArcadeXpProgress,
+  computeEffectiveArcadeXp,
   createEmptyProgression,
   fetchPlayerProgression,
 } from '../logic/arcadeProgression';
@@ -22,6 +22,12 @@ import {
   evaluatePlayerAchievements,
   fetchStoredPlayerAchievements,
 } from '../logic/achievements';
+import {
+  buildPublicPlayerProfile,
+  loadLocalPrivacySettings,
+  syncPublicPlayerProfile,
+} from '../logic/publicProfiles';
+import { setCachedPlayerLevelBadge } from './usePlayerLevelBadges';
 import type { PersistentArcadeRoom } from '../types/arcadeRoom';
 import type {
   ArcadeXpProgress,
@@ -61,7 +67,7 @@ const DEFAULT_MP_STATS: Record<PlatformGameId, MultiplayerGameStats> = {
 export function usePlayerArcadeData(): PlayerArcadeDataState {
   const { uid, profile, isSignedInAccount } = useAuth();
 
-  const [rooms, setRooms] = useState<PersistentArcadeRoom[]>([]);
+  const [rooms] = useState<PersistentArcadeRoom[]>([]);
   const [gameHistory, setGameHistory] = useState<GameResultRecord[]>([]);
   const [multiplayerStats, setMultiplayerStats] =
     useState<Record<PlatformGameId, MultiplayerGameStats>>(DEFAULT_MP_STATS);
@@ -110,24 +116,6 @@ export function usePlayerArcadeData(): PlayerArcadeDataState {
     void loadAccountData();
   }, [loadAccountData]);
 
-  useEffect(() => {
-    if (!uid || !isSignedInAccount) {
-      setRooms([]);
-      return;
-    }
-    const unsub = subscribeToUserArcadeRooms(uid, {
-      onData: (nextRooms) => {
-        setRooms(nextRooms);
-      },
-    });
-    return () => unsub();
-  }, [uid, isSignedInAccount]);
-
-  const xpProgress = useMemo(
-    () => calculateArcadeXpProgress(progression.totalXp),
-    [progression.totalXp]
-  );
-
   const ownedRoomsCount = useMemo(
     () => (uid ? rooms.filter((r) => r.ownerUid === uid).length : 0),
     [rooms, uid]
@@ -156,12 +144,53 @@ export function usePlayerArcadeData(): PlayerArcadeDataState {
     ]
   );
 
+  const effectiveTotalXp = useMemo(
+    () => computeEffectiveArcadeXp({ progression, achievements }),
+    [progression, achievements]
+  );
+
+  const xpProgress = useMemo(
+    () => calculateArcadeXpProgress(effectiveTotalXp),
+    [effectiveTotalXp]
+  );
+
+  // Sync the registered player's public arcade level projection whenever their
+  // effective XP/level changes so multiplayer level badges reflect real progression.
+  const lastSyncedPublicKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!uid || !isSignedInAccount || !profile || isLoading) return;
+    setCachedPlayerLevelBadge(uid, {
+      level: xpProgress.level,
+      title: xpProgress.title,
+    });
+    const syncKey = `${uid}:${profile.username}:${xpProgress.level}:${xpProgress.totalXp}`;
+    if (lastSyncedPublicKeyRef.current === syncKey) return;
+    lastSyncedPublicKeyRef.current = syncKey;
+
+    const privacy = loadLocalPrivacySettings(uid);
+    const projection = buildPublicPlayerProfile({
+      profile,
+      xpProgress,
+      privacy,
+      privateRecords,
+      achievements,
+    });
+    void syncPublicPlayerProfile(projection).catch(() => {
+      // Non-fatal if offline or unconfigured
+    });
+  }, [uid, isSignedInAccount, profile, isLoading, xpProgress, privateRecords, achievements]);
+
   return {
     rooms,
     gameHistory,
     multiplayerStats,
     privateRecords,
-    progression,
+    progression: {
+      ...progression,
+      totalXp: xpProgress.totalXp,
+      level: xpProgress.level,
+      levelTitle: xpProgress.title,
+    },
     xpProgress,
     achievements,
     storedAchievements,

@@ -36,6 +36,8 @@ import {
 } from '../../logic/snakeTouchControls';
 import { PixelAppleIcon } from './PixelAppleIcon';
 import { SnakeHeadSprite, SnakeBodySprite } from './SnakeCharacterSprites';
+import { ArcadeLevelBadge } from '../common/ArcadeLevelBadge';
+import { usePlayerLevelBadges } from '../../hooks/usePlayerLevelBadges';
 import { useAudio } from '../../context/AudioContext';
 import { useAuth } from '../../context/AuthContext';
 import {
@@ -44,6 +46,8 @@ import {
   startSnakeMultiplayerRoom,
 } from '../../logic/matchRecording';
 import {
+  advanceVisualSnakeFrame,
+  MAX_VISUAL_PREDICTION_TICKS,
   publishAuthoritativeSnakeState,
   shouldAcceptAuthoritativeSnakeState,
   shouldPublishSnakeSnapshot,
@@ -92,10 +96,17 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
 
   const [actionError, setActionError] = useState<string | null>(null);
   const [arena, setArena] = useState<MultiplayerSnakeArenaState | null>(null);
+  const levelBadges = usePlayerLevelBadges(arena?.playerOrder ?? room?.playerOrder ?? []);
   const [isReturningToWaiting, setIsReturningToWaiting] = useState<boolean>(false);
   const prevApplesByUidRef = useRef<Record<string, number>>({});
   const eatingUntilTickRef = useRef<Record<string, number>>({});
   const recordedSnakeSessionRef = useRef<string | null>(null);
+  const completedHostSessionRef = useRef<string | null>(null);
+  const completionPromiseRef = useRef<Promise<void> | null>(null);
+  const recordingPromiseRef = useRef<Promise<void> | null>(null);
+  const authoritativeArenaRef = useRef<MultiplayerSnakeArenaState | null>(null);
+  const visualAheadStepsRef = useRef<number>(0);
+  const localPendingDirRef = useRef<{ uid: string; direction: SnakeDirection } | null>(null);
   const inputSeqRef = useRef<number>(0);
   const lastAppliedInputSeqRef = useRef<Record<string, number>>({});
   const lastPublishedArenaRef = useRef<MultiplayerSnakeArenaState | null>(null);
@@ -182,12 +193,16 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
     }
 
     recordedSnakeSessionRef.current = null;
+    completionPromiseRef.current = null;
     prevApplesByUidRef.current = {};
     eatingUntilTickRef.current = {};
     inputSeqRef.current = 0;
     lastAppliedInputSeqRef.current = {};
     lastPublishedArenaRef.current = null;
+    visualAheadStepsRef.current = 0;
+    localPendingDirRef.current = null;
     const freshArena = createSharedMultiplayerSnakeArenaFromRoom(activeRoom);
+    authoritativeArenaRef.current = freshArena;
     setArena(freshArena);
     schedulePublishState(activeRoom.roomCode, freshArena);
   };
@@ -220,12 +235,17 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
           return prev;
         }
         recordedSnakeSessionRef.current = null;
+        completionPromiseRef.current = null;
         prevApplesByUidRef.current = {};
         eatingUntilTickRef.current = {};
         inputSeqRef.current = 0;
         lastAppliedInputSeqRef.current = {};
         lastPublishedArenaRef.current = null;
-        return createSharedMultiplayerSnakeArenaFromRoom(room);
+        visualAheadStepsRef.current = 0;
+        localPendingDirRef.current = null;
+        const fresh = createSharedMultiplayerSnakeArenaFromRoom(room);
+        authoritativeArenaRef.current = fresh;
+        return fresh;
       });
     }
   }, [
@@ -245,10 +265,38 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
     setIsReturningToWaiting(true);
     setActionError(null);
     try {
-      if (room.status === 'completed') {
-        const waiting = await returnRoomToWaiting(room.roomCode);
-        syncRoom?.(waiting);
+      // Wait for any in-flight completion and leaderboard recording writes before returning to waiting
+      if (completionPromiseRef.current) {
+        await completionPromiseRef.current.catch(() => {});
       }
+      if (recordingPromiseRef.current) {
+        await recordingPromiseRef.current.catch(() => {});
+      }
+
+      // If Firestore room is still in_progress while arena has completed, finalize completion first
+      if (room.status === 'in_progress' && arena && arena.status === 'completed') {
+        const scores: Record<string, number> = {};
+        for (const pUid of arena.playerOrder) {
+          scores[pUid] = arena.snakes[pUid]?.score ?? 0;
+        }
+        const completedRoom = await completeSnakeMultiplayerRoom(room.roomCode, {
+          sessionId: arena.sessionId,
+          roundNumber: arena.roundNumber,
+          winnerUids: arena.winnerUids,
+          isDraw: arena.isDraw,
+          scores,
+          completedAt: arena.completedAtMs ?? Date.now(),
+        });
+        if (completedRoom) {
+          syncRoom?.(completedRoom);
+        }
+      }
+
+      const waiting = await returnRoomToWaiting(room.roomCode);
+      syncRoom?.(waiting);
+      authoritativeArenaRef.current = null;
+      visualAheadStepsRef.current = 0;
+      localPendingDirRef.current = null;
       setArena(null);
     } catch (err) {
       setActionError(getUserFriendlyMultiplayerError(err, 'rematch'));
@@ -257,61 +305,83 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
     }
   };
 
-  // Persist completed Snake match to Firestore room & verified player stats/leaderboard
+  // HOST ONLY: Persist authoritative completed Snake match result to Firestore `rooms/{roomCode}`
   useEffect(() => {
-    if (!arena || arena.status !== 'completed' || !room || !uid) return;
-    if (recordedSnakeSessionRef.current === arena.sessionId) return;
-    recordedSnakeSessionRef.current = arena.sessionId;
+    if (!isHost || !arena || arena.status !== 'completed' || !room) return;
+    if (completedHostSessionRef.current === arena.sessionId) return;
+    completedHostSessionRef.current = arena.sessionId;
 
-    const completedAt = Date.now();
+    const completedAt = arena.completedAtMs ?? Date.now();
     const scores: Record<string, number> = {};
     for (const pUid of arena.playerOrder) {
       scores[pUid] = arena.snakes[pUid]?.score ?? 0;
     }
 
-    const persist = async () => {
-      if (isHost) {
-        try {
-          const completedRoom = await completeSnakeMultiplayerRoom(room.roomCode, {
-            sessionId: arena.sessionId,
-            roundNumber: arena.roundNumber,
-            winnerUids: arena.winnerUids,
-            isDraw: arena.isDraw,
-            scores,
-            completedAt,
-          });
-          if (completedRoom) syncRoom?.(completedRoom);
-        } catch {
-          // Ignore room persistence failure if offline
-        }
-      }
-
-      if (isSignedInAccount && profile) {
-        const myOutcome = arena.isDraw
-          ? 'draw'
-          : arena.winnerUids.includes(uid)
-            ? 'win'
-            : 'loss';
-        await recordVerifiedMultiplayerMatchForPlayer({
-          roomCode: room.roomCode,
-          gameId: 'snake',
+    const persistRoomCompletion = async () => {
+      try {
+        const completedRoom = await completeSnakeMultiplayerRoom(room.roomCode, {
+          sessionId: arena.sessionId,
           roundNumber: arena.roundNumber,
-          playerUid: uid,
-          profile,
-          isRegisteredAccount: isSignedInAccount,
-          outcome: myOutcome,
-          score: arena.snakes[uid]?.score ?? 0,
-          opponentUids: arena.playerOrder.filter((id) => id !== uid),
+          winnerUids: arena.winnerUids,
+          isDraw: arena.isDraw,
+          scores,
           completedAt,
-          metrics: {
-            snakeLength: arena.snakes[uid]?.segments.length ?? 0,
-          },
         });
+        if (completedRoom) {
+          syncRoom?.(completedRoom);
+        } else {
+          completedHostSessionRef.current = null;
+        }
+      } catch {
+        // Allow retry if handleReturnToWaiting or next effect runs
+        completedHostSessionRef.current = null;
       }
     };
 
-    void persist();
-  }, [arena, room, uid, isHost, isSignedInAccount, profile, syncRoom]);
+    completionPromiseRef.current = persistRoomCompletion();
+  }, [isHost, arena, room, syncRoom]);
+
+  // ALL REGISTERED PARTICIPANTS (Host + Non-Host): Record verified multiplayer Snake match
+  // ONLY once Firestore `rooms/{roomCode}` has committed `status === 'completed'` with
+  // `snakeMatchResult` (matching Memory Match & Tic-Tac-Toe so Firestore rules validate cleanly).
+  useEffect(() => {
+    if (!room || room.status !== 'completed' || !room.snakeMatchResult || !uid) return;
+    if (!isSignedInAccount || !profile) return;
+    const matchResult = room.snakeMatchResult;
+    if (recordedSnakeSessionRef.current === matchResult.sessionId) return;
+
+    const myOutcome = matchResult.isDraw
+      ? 'draw'
+      : matchResult.winnerUids.includes(uid)
+        ? 'win'
+        : 'loss';
+
+    const recordPromise = recordVerifiedMultiplayerMatchForPlayer({
+      roomCode: room.roomCode,
+      gameId: 'snake',
+      roundNumber: matchResult.roundNumber,
+      playerUid: uid,
+      profile,
+      isRegisteredAccount: isSignedInAccount,
+      outcome: myOutcome,
+      score: matchResult.scores?.[uid] ?? arena?.snakes[uid]?.score ?? 0,
+      opponentUids: room.playerOrder.filter((id) => id !== uid),
+      completedAt: matchResult.completedAt,
+      metrics: {
+        snakeLength: arena?.snakes[uid]?.segments.length ?? 0,
+      },
+    })
+      .then((res) => {
+        if (res.recorded || res.reason === 'duplicate') {
+          recordedSnakeSessionRef.current = matchResult.sessionId;
+        }
+      })
+      .catch(() => {
+        // Leave ref unset so a subsequent snapshot can retry safely
+      });
+
+    recordingPromiseRef.current = recordPromise;
+  }, [room, uid, isSignedInAccount, profile, arena]);
 
   const roomCode = room?.roomCode ?? null;
   const roomStatus = room?.status ?? null;
@@ -395,15 +465,18 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
 
     const unsubscribe = subscribeToAuthoritativeSnakeState(roomCode, {
       onState: (incoming) => {
-        setArena((prev) => {
-          if (!shouldAcceptAuthoritativeSnakeState(prev, incoming, expectedSessionId)) {
-            return prev;
-          }
-          if (incoming.status === 'completed' && prev?.status !== 'completed') {
-            playWin();
-          }
-          return incoming;
-        });
+        const currentAuth = authoritativeArenaRef.current;
+        if (!shouldAcceptAuthoritativeSnakeState(currentAuth, incoming, expectedSessionId)) {
+          return;
+        }
+        const wasCompleted = currentAuth?.status === 'completed';
+        authoritativeArenaRef.current = incoming;
+        visualAheadStepsRef.current = 0;
+        localPendingDirRef.current = null;
+        if (incoming.status === 'completed' && !wasCompleted) {
+          playWin();
+        }
+        setArena(incoming);
       },
       onError: () => {
         // Transient listener errors must never kick or disconnect non-host players
@@ -413,6 +486,26 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
     return () => unsubscribe();
   }, [isHost, roomCode, roomStatus, roomRoundNumber, roomStartedAt, playWin]);
 
+  // NON-HOST ONLY: Smooth visual-only dead-reckoning between authoritative host snapshots
+  // (capped at MAX_VISUAL_PREDICTION_TICKS = 2; NEVER computes collisions or winners).
+  useEffect(() => {
+    if (isHost || !arenaSessionId || arenaStatus !== 'in_progress') return;
+    const interval = setInterval(() => {
+      const base = authoritativeArenaRef.current;
+      if (!base || base.status !== 'in_progress' || base.sessionId !== arenaSessionId) return;
+      if (visualAheadStepsRef.current >= MAX_VISUAL_PREDICTION_TICKS) return;
+      visualAheadStepsRef.current += 1;
+      setArena(
+        advanceVisualSnakeFrame(
+          base,
+          visualAheadStepsRef.current,
+          localPendingDirRef.current
+        )
+      );
+    }, MP_SNAKE_TICK_MS);
+    return () => clearInterval(interval);
+  }, [isHost, arenaSessionId, arenaStatus]);
+
   const sendDirection = useCallback(
     (dir: SnakeDirection) => {
       if (!uid || !room || !arena || arena.status !== 'in_progress') return;
@@ -420,6 +513,7 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
         setArena((prev) => (prev ? queueMultiplayerSnakeDirection(prev, uid, dir) : prev));
         return;
       }
+      localPendingDirRef.current = { uid, direction: dir };
       const nextSeq = ++inputSeqRef.current;
       void submitSnakeDirectionInput(room.roomCode, {
         uid,
@@ -685,12 +779,17 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
             }`}
           >
             <div className="flex items-center justify-between gap-1">
-              <span className="inline-flex items-center gap-1.5 font-bold text-[#FFF0D7] truncate">
+              <span className="inline-flex items-center gap-1.5 font-bold text-[#FFF0D7] min-w-0">
                 <span
                   className="w-2.5 h-2.5 rounded-full shrink-0"
                   style={{ backgroundColor: s.color }}
                 />
                 <span className="truncate">{s.username}</span>
+                <ArcadeLevelBadge
+                  level={levelBadges[s.uid]?.level}
+                  title={levelBadges[s.uid]?.title}
+                  size="xs"
+                />
               </span>
               {!s.alive && <Skull className="w-3.5 h-3.5 text-[#FF776E] shrink-0" />}
             </div>
@@ -796,10 +895,15 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
                   key={s.uid}
                   className="flex items-center justify-between px-3 py-1.5 rounded-lg bg-[#201A36] border border-[#3D345F]"
                 >
-                  <span className="inline-flex items-center gap-1.5 font-bold text-[#FFF0D7] truncate">
-                    {s.placement === 1 && <Crown className="w-3.5 h-3.5 text-[#FFC66D]" />}
-                    <span>#{s.placement ?? '-'}</span>
+                  <span className="inline-flex items-center gap-1.5 font-bold text-[#FFF0D7] min-w-0">
+                    {s.placement === 1 && <Crown className="w-3.5 h-3.5 text-[#FFC66D] shrink-0" />}
+                    <span className="shrink-0">#{s.placement ?? '-'}</span>
                     <span className="truncate">{s.username}</span>
+                    <ArcadeLevelBadge
+                      level={levelBadges[s.uid]?.level}
+                      title={levelBadges[s.uid]?.title}
+                      size="xs"
+                    />
                   </span>
                   <span className="font-mono text-[#56E0CB]">
                     {s.score} pts · Len {s.segments.length}

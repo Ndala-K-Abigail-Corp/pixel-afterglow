@@ -846,23 +846,7 @@ service cloud.firestore {
       return isRegisteredUser() && request.auth.token.admin == true;
     }
 
-    // Atomic persistent arcade room invite-code reservations guaranteeing globally unique room codes
-    match /arcadeRoomCodes/{inviteCode} {
-      allow get: if isSignedIn();
-      allow list: if false;
-      allow create: if isRegisteredUser()
-        && inviteCode.matches('^[A-Z0-9]{6}$')
-        && request.resource.data.inviteCode == inviteCode
-        && request.resource.data.arcadeRoomId is string
-        && request.resource.data.arcadeRoomId.size() >= 3
-        && request.resource.data.ownerUid == request.auth.uid
-        && request.resource.data.createdAt is number
-        && !exists(/databases/$(database)/documents/arcadeRoomCodes/$(inviteCode));
-      allow update: if false;
-      allow delete: if isRegisteredUser() && resource.data.ownerUid == request.auth.uid;
-    }
-
-    // Level 1: Persistent user-owned Arcade Rooms (separate from individual Level 2 game sessions)
+    // Level 1: Legacy Persistent Arcade Rooms (retained read/owner protection; no longer required for multiplayer sessions)
     match /arcadeRooms/{arcadeRoomId} {
       function isArcadeOwner(data) {
         return isRegisteredUser() && data.ownerUid == request.auth.uid;

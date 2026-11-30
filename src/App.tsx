@@ -4,13 +4,12 @@
  */
 
 import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
-import { DoorOpen, MessageSquarePlus } from 'lucide-react';
+import { MessageSquarePlus } from 'lucide-react';
 import { Navbar, AppView } from './components/common/Navbar';
 import { Hero } from './components/home/Hero';
 import { GameCollection } from './components/home/GameCollection';
 import { BrandPersonality } from './components/home/BrandPersonality';
 import { Footer } from './components/common/Footer';
-import type { ActiveArcadeLaunchContext } from './components/arcade/ArcadeRoomsView';
 import { AboutModal } from './components/common/AboutModal';
 import { UpdateNotificationBanner } from './components/common/UpdateNotificationBanner';
 import { ChunkErrorBoundary } from './components/common/ChunkErrorBoundary';
@@ -40,9 +39,6 @@ const SnakeGame = lazy(() =>
 );
 const WordGuessingGame = lazy(() =>
   import('./components/game/WordGuessingGame').then((m) => ({ default: m.WordGuessingGame }))
-);
-const ArcadeRoomsView = lazy(() =>
-  import('./components/arcade/ArcadeRoomsView').then((m) => ({ default: m.ArcadeRoomsView }))
 );
 const ArcadeHomeView = lazy(() =>
   import('./components/dashboard/ArcadeHomeView').then((m) => ({ default: m.ArcadeHomeView }))
@@ -88,21 +84,11 @@ import {
   clearRoomInvitationFromUrl,
   detectActiveRoomSessionGameType,
 } from './logic/multiplayerRoom';
-import {
-  parseArcadeRoomInvitationFromUrl,
-  clearArcadeRoomInvitationFromUrl,
-} from './logic/arcadeRooms';
 
 function AppShell() {
   const { isSignedInAccount, profile, profileStatus, needsProfileCompletion } = useAuth();
   const arcadeData = usePlayerArcadeData();
 
-  const [arcadeInviteCode, setArcadeInviteCode] = useState<string | null>(() =>
-    parseArcadeRoomInvitationFromUrl()
-  );
-  const [activeArcadeContext, setActiveArcadeContext] =
-    useState<ActiveArcadeLaunchContext | null>(null);
-  const [returnToArcadeRoomId, setReturnToArcadeRoomId] = useState<string | null>(null);
   const [dashboardSection, setDashboardSection] = useState<DashboardSection>('arcade-home');
 
   const [currentView, setCurrentView] = useState<AppView>(() => {
@@ -111,9 +97,6 @@ function AppShell() {
       if (params.get('view') === 'leaderboard') {
         return 'leaderboard';
       }
-    }
-    if (parseArcadeRoomInvitationFromUrl()) {
-      return 'arcade-rooms';
     }
     const invitation = parseRoomInvitationFromUrl();
     if (invitation) {
@@ -186,12 +169,6 @@ function AppShell() {
   // Listen for browser back/forward navigation with invitation URLs
   useEffect(() => {
     const handlePopState = () => {
-      const arcCode = parseArcadeRoomInvitationFromUrl();
-      if (arcCode) {
-        setArcadeInviteCode(arcCode);
-        setCurrentView('arcade-rooms');
-        return;
-      }
       const invitation = parseRoomInvitationFromUrl();
       if (invitation) {
         setCurrentView(
@@ -221,16 +198,12 @@ function AppShell() {
 
   const handleNavigatePublicHome = () => {
     clearRoomInvitationFromUrl();
-    clearArcadeRoomInvitationFromUrl();
-    setActiveArcadeContext(null);
-    setReturnToArcadeRoomId(null);
     optedIntoPublicHomeRef.current = true;
     setCurrentView('home');
   };
 
   const handleNavigateBackFromGame = () => {
     clearRoomInvitationFromUrl();
-    setActiveArcadeContext(null);
     if (isSignedInAccount && profile) {
       setCurrentView('dashboard');
       void arcadeData.refresh();
@@ -263,43 +236,6 @@ function AppShell() {
     }
   };
 
-  const handleOpenArcadeRooms = () => {
-    setReturnToArcadeRoomId(activeArcadeContext?.arcadeRoomId ?? null);
-    if (isSignedInAccount && profile) {
-      setDashboardSection('my-rooms');
-      setCurrentView('dashboard');
-    } else {
-      setCurrentView('arcade-rooms');
-    }
-  };
-
-  const handleLaunchArcadeGameSession = (ctx: ActiveArcadeLaunchContext) => {
-    setActiveArcadeContext(ctx);
-    setReturnToArcadeRoomId(ctx.arcadeRoomId);
-    setCurrentView(
-      ctx.gameType === 'tic-tac-toe'
-        ? 'game-tic-tac-toe'
-        : ctx.gameType === 'snake'
-          ? 'game-snake'
-          : 'game-memory-match'
-    );
-  };
-
-  const handleReturnToArcadeRoom = () => {
-    if (!activeArcadeContext) {
-      handleOpenArcadeRooms();
-      return;
-    }
-    setReturnToArcadeRoomId(activeArcadeContext.arcadeRoomId);
-    setActiveArcadeContext(null);
-    if (isSignedInAccount && profile) {
-      setDashboardSection('my-rooms');
-      setCurrentView('dashboard');
-    } else {
-      setCurrentView('arcade-rooms');
-    }
-  };
-
   const handleScrollToGames = () => {
     if (currentView !== 'home') {
       optedIntoPublicHomeRef.current = true;
@@ -321,14 +257,11 @@ function AppShell() {
     currentView === 'game-tic-tac-toe' ||
     currentView === 'game-memory-match' ||
     currentView === 'game-snake' ||
-    currentView === 'game-word-guessing' ||
-    currentView === 'arcade-rooms' ||
-    (isAuthenticatedDashboardView && dashboardSection === 'my-rooms');
+    currentView === 'game-word-guessing';
 
   const pwaUpdates = usePwaUpdates({ isActiveGameplay });
 
   const handleSelectDashboardSection = (sec: DashboardSection) => {
-    setReturnToArcadeRoomId(null);
     setDashboardSection(sec);
   };
 
@@ -398,35 +331,14 @@ function AppShell() {
                   xpProgress={arcadeData.xpProgress}
                   achievements={arcadeData.achievements}
                   onNavigateSection={(sec) => setDashboardSection(sec)}
-                  onOpenArcadeRoom={(roomId) => {
-                    setReturnToArcadeRoomId(roomId);
-                    setDashboardSection('my-rooms');
-                  }}
-                  onCreateArcadeRoom={() => {
-                    setReturnToArcadeRoomId(null);
-                    setDashboardSection('my-rooms');
-                  }}
+                  onOpenArcadeRoom={() => setDashboardSection('games')}
+                  onCreateArcadeRoom={() => setDashboardSection('games')}
                   onPlayGame={(gameId) => handleStartGame(gameId)}
                 />
               )}
 
               {dashboardSection === 'games' && (
                 <DashboardGamesView onPlayGame={(gameId) => handleStartGame(gameId)} />
-              )}
-
-              {dashboardSection === 'my-rooms' && (
-                <ArcadeRoomsView
-                  onBackToHome={() => setDashboardSection('arcade-home')}
-                  onOpenAuth={() => setIsAuthModalOpen(true)}
-                  onPlayTemporaryGame={(gameType) => handleStartGame(gameType)}
-                  onLaunchGameSession={handleLaunchArcadeGameSession}
-                  initialInviteCode={arcadeInviteCode}
-                  initialOpenRoomId={returnToArcadeRoomId}
-                  onClearInviteCode={() => {
-                    clearArcadeRoomInvitationFromUrl();
-                    setArcadeInviteCode(null);
-                  }}
-                />
               )}
 
               {dashboardSection === 'leaderboards' && (
@@ -486,7 +398,6 @@ function AppShell() {
             currentView={currentView}
             onNavigateHome={handleNavigatePublicHome}
             onOpenGames={handleScrollToGames}
-            onOpenArcadeRooms={handleOpenArcadeRooms}
             onOpenLeaderboard={() => {
               if (isSignedInAccount && profile) {
                 handleOpenDashboard('leaderboards');
@@ -507,37 +418,6 @@ function AppShell() {
             onOpenAbout={() => setIsAboutOpen(true)}
             onOpenAuth={() => setIsAuthModalOpen(true)}
           />
-
-          {/* Persistent Arcade Room Return Strip when playing a Level-2 Game Session */}
-          {activeArcadeContext &&
-            (currentView === 'game-memory-match' ||
-              currentView === 'game-tic-tac-toe' ||
-              currentView === 'game-snake') && (
-              <div
-                className="w-full bg-[#201A36] border-b border-[#56E0CB]/40 px-3 sm:px-6 py-1.5"
-                data-testid="active-arcade-return-banner"
-              >
-                <div className="max-w-5xl mx-auto flex items-center justify-between gap-2 text-xs">
-                  <span className="flex items-center gap-1.5 text-[#56E0CB] font-semibold truncate">
-                    <DoorOpen className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">
-                      Arcade Room:{' '}
-                      <strong className="text-[#FFF0D7]">
-                        {activeArcadeContext.arcadeRoomName}
-                      </strong>
-                    </span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleReturnToArcadeRoom}
-                    data-testid="return-to-arcade-room-btn"
-                    className="px-2.5 py-1 rounded-lg bg-[#56E0CB] text-[#171329] font-bold text-[11px] shrink-0 cursor-pointer"
-                  >
-                    Return to Arcade Room
-                  </button>
-                </div>
-              </div>
-            )}
 
           {/* Main View Area */}
           <main className="flex-1 w-full max-w-full">
@@ -588,21 +468,6 @@ function AppShell() {
                     ? () => handleOpenDashboard('my-reports')
                     : undefined
                 }
-              />
-            )}
-
-            {currentView === 'arcade-rooms' && (
-              <ArcadeRoomsView
-                onBackToHome={handleNavigatePublicHome}
-                onOpenAuth={() => setIsAuthModalOpen(true)}
-                onPlayTemporaryGame={(gameType) => handleStartGame(gameType)}
-                onLaunchGameSession={handleLaunchArcadeGameSession}
-                initialInviteCode={arcadeInviteCode}
-                initialOpenRoomId={returnToArcadeRoomId}
-                onClearInviteCode={() => {
-                  clearArcadeRoomInvitationFromUrl();
-                  setArcadeInviteCode(null);
-                }}
               />
             )}
 
