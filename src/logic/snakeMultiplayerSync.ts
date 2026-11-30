@@ -27,17 +27,23 @@ import {
 import { getFirestoreDb, isFirebaseConfigured } from '../lib/firebase';
 import { ROOMS_COLLECTION, normalizeRoomCode } from './multiplayerRoom';
 import type { MultiplayerSnakeArenaState } from '../backend/snakeRealtimeEngine';
-import type { SnakeDirection } from './snake';
+import { isOppositeDirection, movePoint, type SnakeDirection } from './snake';
 
 export const SNAKE_STATE_SUBCOLLECTION = 'snakeState';
 export const SNAKE_STATE_DOC_ID = 'current';
 export const SNAKE_INPUTS_SUBCOLLECTION = 'snakeInputs';
 
 /**
- * Periodic snapshot publish cadence in ticks when snakes are cruising straight
- * without turns, apples, or eliminations (~270ms at 135ms/tick).
+ * Publish every authoritative tick (coalesced in-flight by the publisher so slow
+ * networks automatically skip intermediate frames without queueing backlog).
  */
-export const SNAKE_SNAPSHOT_SYNC_EVERY_N_TICKS = 2;
+export const SNAKE_SNAPSHOT_SYNC_EVERY_N_TICKS = 1;
+
+/**
+ * Maximum number of visual-only dead-reckoning steps a joined client may display
+ * ahead of the last authoritative host snapshot while waiting for the next packet.
+ */
+export const MAX_VISUAL_PREDICTION_TICKS = 2;
 
 export interface SnakeDirectionInputDoc {
   uid: string;
@@ -113,6 +119,70 @@ export function shouldPublishSnakeSnapshot(
     }
   }
   return false;
+}
+
+/**
+ * Produces a strictly visual-only dead-reckoned frame for a joined client between
+ * authoritative host snapshots so movement stays smooth (~135ms/cell) across
+ * Firestore network jitter.
+ *
+ * Authoritative invariants preserved:
+ * - Bounded to at most `MAX_VISUAL_PREDICTION_TICKS` steps ahead of `base`.
+ * - NEVER mutates `tick`, `status`, `alive`, `score`, `apples`, `winnerUids`, or `isDraw`.
+ * - NEVER performs collision elimination or game-over evaluation.
+ */
+export function advanceVisualSnakeFrame(
+  base: MultiplayerSnakeArenaState,
+  stepsAhead: number,
+  localVisualOverride?: { uid: string; direction: SnakeDirection } | null
+): MultiplayerSnakeArenaState {
+  if (base.status !== 'in_progress') {
+    return base;
+  }
+  const clampedSteps = Math.max(0, Math.min(MAX_VISUAL_PREDICTION_TICKS, Math.floor(stepsAhead)));
+  if (clampedSteps === 0) {
+    return base;
+  }
+
+  const nextSnakes: MultiplayerSnakeArenaState['snakes'] = {};
+  for (const uid of base.playerOrder) {
+    const snake = base.snakes[uid];
+    if (!snake || !snake.alive || snake.segments.length === 0) {
+      nextSnakes[uid] = snake;
+      continue;
+    }
+
+    let dir = snake.direction;
+    if (
+      localVisualOverride &&
+      localVisualOverride.uid === uid &&
+      !isOppositeDirection(snake.direction, localVisualOverride.direction)
+    ) {
+      dir = localVisualOverride.direction;
+    }
+
+    const segments = [...snake.segments];
+    for (let step = 0; step < clampedSteps; step++) {
+      const rawNext = movePoint(segments[0], dir);
+      const wrappedHead = {
+        x: ((rawNext.x % base.gridSize) + base.gridSize) % base.gridSize,
+        y: ((rawNext.y % base.gridSize) + base.gridSize) % base.gridSize,
+      };
+      segments.unshift(wrappedHead);
+      segments.pop();
+    }
+
+    nextSnakes[uid] = {
+      ...snake,
+      direction: dir,
+      segments,
+    };
+  }
+
+  return {
+    ...base,
+    snakes: nextSnakes,
+  };
 }
 
 /**

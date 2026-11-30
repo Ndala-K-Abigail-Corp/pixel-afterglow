@@ -152,11 +152,8 @@ describe('Persistent Room Codes for Registered Users — Stability, Uniqueness &
     expect(tempRoom.status).toBe('waiting');
   });
 
-  it('enforces immutable inviteCode and atomic arcadeRoomCodes uniqueness in firestore.rules', () => {
-    expect(RULES_TEXT).toContain('match /arcadeRoomCodes/{inviteCode}');
-    expect(RULES_TEXT).toContain(
-      '!exists(/databases/$(database)/documents/arcadeRoomCodes/$(inviteCode))'
-    );
+  it('enforces immutable room codes and valid inviteCode format in firestore.rules', () => {
+    expect(RULES_TEXT).toContain('request.resource.data.roomCode == resource.data.roomCode');
     expect(RULES_TEXT).toContain('request.resource.data.inviteCode == resource.data.inviteCode');
     expect(RULES_TEXT).toContain("request.resource.data.inviteCode.matches('^[A-Z0-9]{6}$')");
   });

@@ -10,7 +10,6 @@ import {
   Gamepad2,
   Info,
   UserCircle2,
-  DoorOpen,
   Trophy,
   Sparkles,
   MessageSquarePlus,
@@ -60,7 +59,6 @@ export const Navbar: React.FC<NavbarProps> = ({
   currentView,
   onNavigateHome,
   onOpenGames,
-  onOpenArcadeRooms,
   onOpenLeaderboard,
   onOpenWhatsNew,
   onOpenFeedback,
@@ -447,22 +445,6 @@ export const Navbar: React.FC<NavbarProps> = ({
                     <Gamepad2 className="w-4 h-4 text-[#56E0CB] shrink-0" />
                     <span className="truncate">Games</span>
                   </button>
-
-                  {onOpenArcadeRooms && (
-                    <button
-                      type="button"
-                      onClick={() => closeMenuAndRun(onOpenArcadeRooms)}
-                      data-testid="mobile-menu-arcade-rooms-btn"
-                      className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
-                        currentView === 'arcade-rooms'
-                          ? 'bg-[#292342] text-[#56E0CB] border border-[#56E0CB]/50'
-                          : 'text-[#FFF0D7]/90 hover:bg-[#241E3D] border border-transparent'
-                      }`}
-                    >
-                      <DoorOpen className="w-4 h-4 text-[#56E0CB] shrink-0" />
-                      <span className="truncate">Arcade Rooms</span>
-                    </button>
-                  )}
 
                   {onOpenLeaderboard && (
                     <button

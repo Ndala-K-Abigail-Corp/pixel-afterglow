@@ -91,6 +91,7 @@ export async function startSnakeMultiplayerRoom(roomCode: string): Promise<Multi
       ...room,
       status: 'in_progress',
       currentTurnUid: room.playerOrder[0],
+      snakeMatchResult: null,
       startedAt: nowMs,
       completedAt: null,
       lastActivityAt: nowMs,

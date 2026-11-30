@@ -38,6 +38,8 @@ import { WinCelebration } from '../common/WinCelebration';
 import { VictoryCelebrationModal } from '../common/VictoryCelebrationModal';
 import { useAudio } from '../../context/AudioContext';
 import { useAuth } from '../../context/AuthContext';
+import { ArcadeLevelBadge } from '../common/ArcadeLevelBadge';
+import { usePlayerLevelBadges } from '../../hooks/usePlayerLevelBadges';
 import { recordVerifiedMultiplayerMatchForPlayer } from '../../logic/matchRecording';
 
 interface TicTacToeMultiplayerViewProps {
@@ -72,6 +74,7 @@ export const TicTacToeMultiplayerView: React.FC<TicTacToeMultiplayerViewProps> =
     clearError,
   } = useMultiplayerRoom('tic-tac-toe', true);
 
+  const levelBadges = usePlayerLevelBadges(room?.playerOrder ?? []);
   const [actionError, setActionError] = useState<string | null>(null);
   const [isSubmittingMove, setIsSubmittingMove] = useState<boolean>(false);
   const [hoveredCell, setHoveredCell] = useState<number | null>(null);
@@ -344,6 +347,13 @@ export const TicTacToeMultiplayerView: React.FC<TicTacToeMultiplayerViewProps> =
           <div className="flex items-center justify-center gap-1 text-[9px] sm:text-[10px] font-['Press_Start_2P'] text-[#FF776E] truncate mb-1">
             <Crown className="w-3 h-3 text-[#FFC66D] shrink-0" />
             <span className="truncate">{playerX?.nickname || 'Player X'} (X)</span>
+            {playerX && (
+              <ArcadeLevelBadge
+                level={levelBadges[playerX.uid]?.level}
+                title={levelBadges[playerX.uid]?.title}
+                size="xs"
+              />
+            )}
           </div>
           <div className="font-['Press_Start_2P'] text-lg sm:text-2xl text-[#FFF0D7]">
             {ttt.scores.xWins}
@@ -390,8 +400,15 @@ export const TicTacToeMultiplayerView: React.FC<TicTacToeMultiplayerViewProps> =
           }`}
           data-testid="mp-player-o-card"
         >
-          <div className="text-[9px] sm:text-[10px] font-['Press_Start_2P'] text-[#56E0CB] truncate mb-1">
-            {playerO?.nickname || 'Player O'} (O)
+          <div className="flex items-center justify-center gap-1 text-[9px] sm:text-[10px] font-['Press_Start_2P'] text-[#56E0CB] mb-1 flex-wrap">
+            <span className="truncate">{playerO?.nickname || 'Player O'} (O)</span>
+            {playerO && (
+              <ArcadeLevelBadge
+                level={levelBadges[playerO.uid]?.level}
+                title={levelBadges[playerO.uid]?.title}
+                size="xs"
+              />
+            )}
           </div>
           <div className="font-['Press_Start_2P'] text-lg sm:text-2xl text-[#FFF0D7]">
             {ttt.scores.oWins}

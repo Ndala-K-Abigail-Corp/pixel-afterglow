@@ -59,6 +59,8 @@ import { WinCelebration } from '../common/WinCelebration';
 import { VictoryCelebrationModal } from '../common/VictoryCelebrationModal';
 import { useAudio } from '../../context/AudioContext';
 import { useAuth } from '../../context/AuthContext';
+import { ArcadeLevelBadge } from '../common/ArcadeLevelBadge';
+import { usePlayerLevelBadges } from '../../hooks/usePlayerLevelBadges';
 import { recordVerifiedMultiplayerMatchForPlayer } from '../../logic/matchRecording';
 
 interface MemoryMatchMultiplayerViewProps {
@@ -100,6 +102,7 @@ export const MemoryMatchMultiplayerView: React.FC<
     clearError,
   } = useMultiplayerRoom('memory-match', true);
 
+  const levelBadges = usePlayerLevelBadges(room?.playerOrder ?? []);
   const [actionError, setActionError] = useState<string | null>(null);
   const [isSubmittingCard, setIsSubmittingCard] = useState<boolean>(false);
   const [isSubmittingRematch, setIsSubmittingRematch] = useState<boolean>(false);
@@ -689,6 +692,11 @@ export const MemoryMatchMultiplayerView: React.FC<
                   <span className="hidden sm:inline font-bold text-xs sm:text-sm text-[#FFF0D7] truncate">
                     {player.nickname}
                   </span>
+                  <ArcadeLevelBadge
+                    level={levelBadges[player.uid]?.level}
+                    title={levelBadges[player.uid]?.title}
+                    size="xs"
+                  />
                 </div>
 
                 <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">

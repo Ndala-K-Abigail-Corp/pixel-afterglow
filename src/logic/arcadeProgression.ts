@@ -8,6 +8,7 @@ import { isFirebaseConfigured } from '../lib/firebase';
 import type {
   ArcadeLevelDefinition,
   ArcadeXpProgress,
+  EvaluatedAchievement,
   PlayerProgressionDoc,
 } from '../types/arcadePlatform';
 
@@ -210,6 +211,48 @@ export function getUtcDayKey(timestampMs: number): string {
   const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
   const dd = String(d.getUTCDate()).padStart(2, '0');
   return `${yyyy}-${mm}-${dd}`;
+}
+
+/**
+ * Computes the player's authoritative effective Arcade XP by idempotently reconciling
+ * stored `progression.totalXp` with unlocked achievement XP rewards.
+ *
+ * - Never double-counts an achievement whose `achievement:{id}` event is already in
+ *   `progression.processedEventIds`.
+ * - Deduplicates achievement IDs so repeated evaluations never inflate XP.
+ * - Keeps Dashboard XP, Sidebar Level, Profile Level, Achievements Badge XP, and
+ *   Multiplayer Level Badges 100% synchronized from one calculation.
+ */
+export function computeEffectiveArcadeXp(params: {
+  progression: Pick<PlayerProgressionDoc, 'totalXp' | 'processedEventIds'>;
+  achievements: ReadonlyArray<{
+    unlocked: boolean;
+    definition: Pick<EvaluatedAchievement['definition'], 'id' | 'xpReward'>;
+  }>;
+}): number {
+  const baseXp = Math.max(
+    0,
+    Math.floor(Number.isFinite(params.progression.totalXp) ? params.progression.totalXp : 0)
+  );
+  const processedSet = new Set(params.progression.processedEventIds ?? []);
+  const countedAchievementIds = new Set<string>();
+
+  let uncreditedAchievementXp = 0;
+  for (const achievement of params.achievements) {
+    const achId = achievement.definition?.id;
+    if (!achievement.unlocked || !achId) continue;
+    if (countedAchievementIds.has(achId)) continue;
+    countedAchievementIds.add(achId);
+
+    const eventKey = `achievement:${achId}`;
+    if (processedSet.has(eventKey) || processedSet.has(achId)) {
+      continue;
+    }
+    const reward = Math.max(0, Math.floor(achievement.definition.xpReward || 0));
+    uncreditedAchievementXp += reward;
+  }
+
+  return baseXp + uncreditedAchievementXp;
 }
 
 /**

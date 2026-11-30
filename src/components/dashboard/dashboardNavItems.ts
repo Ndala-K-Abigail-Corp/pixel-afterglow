@@ -7,7 +7,6 @@ import type React from 'react';
 import {
   Home,
   Gamepad2,
-  DoorOpen,
   Trophy,
   Award,
   UserCircle2,
@@ -32,7 +31,6 @@ export interface DashboardNavItem {
 const BASE_NAV_ITEMS: DashboardNavItem[] = [
   { id: 'arcade-home', label: 'Home', mobileLabel: 'Home', icon: Home },
   { id: 'games', label: 'Games', mobileLabel: 'Games', icon: Gamepad2 },
-  { id: 'my-rooms', label: 'My Rooms', mobileLabel: 'Rooms', icon: DoorOpen },
   { id: 'leaderboards', label: 'Arcade Leaderboard', mobileLabel: 'Rankings', icon: Trophy },
   { id: 'achievements', label: 'Achievements', mobileLabel: 'Achievements', icon: Award },
   { id: 'whats-new', label: "What's New", mobileLabel: "What's New", icon: Sparkles },
@@ -57,6 +55,5 @@ export function getDashboardNavItems(isAdmin: boolean): DashboardNavItem[] {
 export const MOBILE_BAR_SECTION_IDS: DashboardSection[] = [
   'arcade-home',
   'games',
-  'my-rooms',
   'leaderboards',
 ];
