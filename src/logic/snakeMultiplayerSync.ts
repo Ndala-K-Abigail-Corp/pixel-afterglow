@@ -24,7 +24,17 @@ import {
   setDoc,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { getFirestoreDb, isFirebaseConfigured } from '../lib/firebase';
+import {
+  ref as rtdbRef,
+  set as rtdbSet,
+  onValue as rtdbOnValue,
+} from 'firebase/database';
+import {
+  getFirestoreDb,
+  getRealtimeDb,
+  isFirebaseConfigured,
+  isRealtimeDatabaseConfigured,
+} from '../lib/firebase';
 import { ROOMS_COLLECTION, normalizeRoomCode } from './multiplayerRoom';
 import type { MultiplayerSnakeArenaState } from '../backend/snakeRealtimeEngine';
 import { isOppositeDirection, movePoint, type SnakeDirection } from './snake';
@@ -32,6 +42,41 @@ import { isOppositeDirection, movePoint, type SnakeDirection } from './snake';
 export const SNAKE_STATE_SUBCOLLECTION = 'snakeState';
 export const SNAKE_STATE_DOC_ID = 'current';
 export const SNAKE_INPUTS_SUBCOLLECTION = 'snakeInputs';
+export const SNAKE_RTDB_ROOT = 'snakeSessions';
+
+export type SnakeSyncTransportKind = 'rtdb' | 'firestore' | 'offline';
+
+/**
+ * Returns the active real-time transport for Multiplayer Snake:
+ * - `'rtdb'` (Firebase Realtime Database WebSockets) when `VITE_FIREBASE_DATABASE_URL` is configured.
+ * - `'firestore'` (Cloud Firestore subcollections) as automatic zero-config fallback.
+ * - `'offline'` when Firebase is not configured.
+ */
+export function getActiveSnakeSyncTransport(): SnakeSyncTransportKind {
+  if (!isFirebaseConfigured()) return 'offline';
+  if (isRealtimeDatabaseConfigured()) return 'rtdb';
+  return 'firestore';
+}
+
+/**
+ * Wrap-aware linear interpolation between two grid coordinates for smooth 60 FPS canvas rendering.
+ * Snaps cleanly across opposite arena edges when a snake wraps around (`|target - prev| > 1`).
+ */
+export function interpolateGridCoord(
+  prev: number,
+  target: number,
+  alpha: number,
+  gridSize: number
+): number {
+  const clampedAlpha = Math.max(0, Math.min(1, alpha));
+  const delta = target - prev;
+  if (Math.abs(delta) > 1) {
+    // Wrapped across opposite edge of the arena; snap cleanly without streaking across board
+    return clampedAlpha < 0.5 ? prev : target;
+  }
+  const interpolated = prev + delta * clampedAlpha;
+  return ((interpolated % gridSize) + gridSize) % gridSize;
+}
 
 /**
  * Publish every authoritative tick (coalesced in-flight by the publisher so slow
@@ -54,6 +99,7 @@ export interface SnakeDirectionInputDoc {
 }
 
 export type PublishedSnakeArenaDoc = MultiplayerSnakeArenaState & {
+  hostUid?: string;
   updatedAt: number;
 };
 
@@ -191,11 +237,24 @@ export function advanceVisualSnakeFrame(
  */
 export async function publishAuthoritativeSnakeState(
   roomCode: string,
-  state: MultiplayerSnakeArenaState
+  state: MultiplayerSnakeArenaState,
+  hostUid?: string
 ): Promise<void> {
   if (!isFirebaseConfigured()) return;
   const normalized = normalizeRoomCode(roomCode);
   if (!normalized) return;
+
+  const payload: PublishedSnakeArenaDoc = {
+    ...state,
+    ...(hostUid ? { hostUid } : {}),
+    updatedAt: Date.now(),
+  };
+
+  const rtdb = getRealtimeDb();
+  if (rtdb) {
+    await rtdbSet(rtdbRef(rtdb, `${SNAKE_RTDB_ROOT}/${normalized}/state`), payload);
+    return;
+  }
 
   const db = getFirestoreDb();
   const stateRef = doc(
@@ -205,16 +264,12 @@ export async function publishAuthoritativeSnakeState(
     SNAKE_STATE_SUBCOLLECTION,
     SNAKE_STATE_DOC_ID
   );
-  const payload: PublishedSnakeArenaDoc = {
-    ...state,
-    updatedAt: Date.now(),
-  };
   await setDoc(stateRef, payload);
 }
 
 /**
  * Non-host (and reconnecting) participants subscribe to the host's authoritative
- * Snake arena state at `rooms/{roomCode}/snakeState/current`.
+ * Snake arena state (RTDB WebSocket when configured, otherwise Firestore subcollection).
  */
 export function subscribeToAuthoritativeSnakeState(
   roomCode: string,
@@ -229,6 +284,24 @@ export function subscribeToAuthoritativeSnakeState(
   const normalized = normalizeRoomCode(roomCode);
   if (!normalized) {
     return () => {};
+  }
+
+  const rtdb = getRealtimeDb();
+  if (rtdb) {
+    const stateRef = rtdbRef(rtdb, `${SNAKE_RTDB_ROOT}/${normalized}/state`);
+    return rtdbOnValue(
+      stateRef,
+      (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.val() as PublishedSnakeArenaDoc;
+        if (data && typeof data.sessionId === 'string' && typeof data.tick === 'number') {
+          callbacks.onState(data);
+        }
+      },
+      (error) => {
+        callbacks.onError?.(error);
+      }
+    );
   }
 
   const db = getFirestoreDb();
@@ -256,9 +329,8 @@ export function subscribeToAuthoritativeSnakeState(
 }
 
 /**
- * Participant submits their own direction input to `rooms/{roomCode}/snakeInputs/{uid}`.
- * Each player writes only to their own UID document so concurrent players never overwrite
- * each other's steering inputs.
+ * Participant submits their own direction input (RTDB WebSocket when configured,
+ * otherwise `rooms/{roomCode}/snakeInputs/{uid}`).
  */
 export async function submitSnakeDirectionInput(
   roomCode: string,
@@ -267,6 +339,12 @@ export async function submitSnakeDirectionInput(
   if (!isFirebaseConfigured()) return;
   const normalized = normalizeRoomCode(roomCode);
   if (!normalized || !input.uid) return;
+
+  const rtdb = getRealtimeDb();
+  if (rtdb) {
+    await rtdbSet(rtdbRef(rtdb, `${SNAKE_RTDB_ROOT}/${normalized}/inputs/${input.uid}`), input);
+    return;
+  }
 
   const db = getFirestoreDb();
   const inputRef = doc(
@@ -280,8 +358,8 @@ export async function submitSnakeDirectionInput(
 }
 
 /**
- * Host subscribes to `rooms/{roomCode}/snakeInputs` to receive validated steering inputs
- * from all participants for the active session.
+ * Host subscribes to per-player steering inputs for the active session
+ * (RTDB WebSocket when configured, otherwise `rooms/{roomCode}/snakeInputs`).
  */
 export function subscribeToSnakeDirectionInputs(
   roomCode: string,
@@ -296,6 +374,32 @@ export function subscribeToSnakeDirectionInputs(
   const normalized = normalizeRoomCode(roomCode);
   if (!normalized) {
     return () => {};
+  }
+
+  const rtdb = getRealtimeDb();
+  if (rtdb) {
+    const inputsRef = rtdbRef(rtdb, `${SNAKE_RTDB_ROOT}/${normalized}/inputs`);
+    return rtdbOnValue(
+      inputsRef,
+      (snap) => {
+        if (!snap.exists()) return;
+        const val = snap.val() as Record<string, SnakeDirectionInputDoc> | null;
+        if (!val || typeof val !== 'object') return;
+        const inputs = Object.values(val).filter(
+          (d): d is SnakeDirectionInputDoc =>
+            Boolean(
+              d &&
+                typeof d.uid === 'string' &&
+                typeof d.sessionId === 'string' &&
+                typeof d.seq === 'number'
+            )
+        );
+        callbacks.onInputs(inputs);
+      },
+      (error) => {
+        callbacks.onError?.(error);
+      }
+    );
   }
 
   const db = getFirestoreDb();

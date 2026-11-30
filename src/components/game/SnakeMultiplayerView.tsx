@@ -29,13 +29,12 @@ import {
   stepMultiplayerSnakeTick,
   type MultiplayerSnakeArenaState,
 } from '../../backend/snakeRealtimeEngine';
-import { pointKey, type SnakeDirection } from '../../logic/snake';
+import type { SnakeDirection } from '../../logic/snake';
 import {
   detectSwipeDirection,
   type TouchPoint,
 } from '../../logic/snakeTouchControls';
-import { PixelAppleIcon } from './PixelAppleIcon';
-import { SnakeHeadSprite, SnakeBodySprite } from './SnakeCharacterSprites';
+import { SnakeArenaCanvas } from './SnakeArenaCanvas';
 import { ArcadeLevelBadge } from '../common/ArcadeLevelBadge';
 import { usePlayerLevelBadges } from '../../hooks/usePlayerLevelBadges';
 import { useAudio } from '../../context/AudioContext';
@@ -47,6 +46,7 @@ import {
 } from '../../logic/matchRecording';
 import {
   advanceVisualSnakeFrame,
+  getActiveSnakeSyncTransport,
   MAX_VISUAL_PREDICTION_TICKS,
   publishAuthoritativeSnakeState,
   shouldAcceptAuthoritativeSnakeState,
@@ -98,8 +98,6 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
   const [arena, setArena] = useState<MultiplayerSnakeArenaState | null>(null);
   const levelBadges = usePlayerLevelBadges(arena?.playerOrder ?? room?.playerOrder ?? []);
   const [isReturningToWaiting, setIsReturningToWaiting] = useState<boolean>(false);
-  const prevApplesByUidRef = useRef<Record<string, number>>({});
-  const eatingUntilTickRef = useRef<Record<string, number>>({});
   const recordedSnakeSessionRef = useRef<string | null>(null);
   const completedHostSessionRef = useRef<string | null>(null);
   const completionPromiseRef = useRef<Promise<void> | null>(null);
@@ -111,9 +109,11 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
   const lastAppliedInputSeqRef = useRef<Record<string, number>>({});
   const lastPublishedArenaRef = useRef<MultiplayerSnakeArenaState | null>(null);
   const isPublishingRef = useRef<boolean>(false);
-  const pendingPublishRef = useRef<{ roomCode: string; state: MultiplayerSnakeArenaState } | null>(
-    null
-  );
+  const pendingPublishRef = useRef<{
+    roomCode: string;
+    state: MultiplayerSnakeArenaState;
+    hostUid?: string;
+  } | null>(null);
   const touchGestureRef = useRef<{
     start: TouchPoint;
     lastDirection: SnakeDirection | null;
@@ -121,10 +121,10 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
   } | null>(null);
 
   // Coalesced host snapshot publisher: guarantees latest state (especially completion)
-  // is always written in order without piling up concurrent Firestore writes.
+  // is always written in order without piling up concurrent writes.
   const schedulePublishState = useCallback(
-    (roomCode: string, state: MultiplayerSnakeArenaState) => {
-      pendingPublishRef.current = { roomCode, state };
+    (roomCode: string, state: MultiplayerSnakeArenaState, hostUid?: string) => {
+      pendingPublishRef.current = { roomCode, state, hostUid };
       if (isPublishingRef.current) return;
 
       const flush = async () => {
@@ -134,7 +134,11 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
             const nextJob = pendingPublishRef.current;
             pendingPublishRef.current = null;
             lastPublishedArenaRef.current = nextJob.state;
-            await publishAuthoritativeSnakeState(nextJob.roomCode, nextJob.state).catch(() => {
+            await publishAuthoritativeSnakeState(
+              nextJob.roomCode,
+              nextJob.state,
+              nextJob.hostUid
+            ).catch(() => {
               // Transient publish error should never crash or kick players
             });
           }
@@ -193,9 +197,9 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
     }
 
     recordedSnakeSessionRef.current = null;
+    completedHostSessionRef.current = null;
     completionPromiseRef.current = null;
-    prevApplesByUidRef.current = {};
-    eatingUntilTickRef.current = {};
+    recordingPromiseRef.current = null;
     inputSeqRef.current = 0;
     lastAppliedInputSeqRef.current = {};
     lastPublishedArenaRef.current = null;
@@ -204,7 +208,7 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
     const freshArena = createSharedMultiplayerSnakeArenaFromRoom(activeRoom);
     authoritativeArenaRef.current = freshArena;
     setArena(freshArena);
-    schedulePublishState(activeRoom.roomCode, freshArena);
+    schedulePublishState(activeRoom.roomCode, freshArena, activeRoom.hostUid);
   };
 
   // Synchronize local Snake arena lifecycle with authoritative Firestore room status
@@ -212,11 +216,20 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
   // same active match when the host starts, and return together when the host resets.
   useEffect(() => {
     if (!room) {
+      authoritativeArenaRef.current = null;
+      visualAheadStepsRef.current = 0;
+      localPendingDirRef.current = null;
+      lastPublishedArenaRef.current = null;
       setArena(null);
       return;
     }
 
     if (room.status === 'waiting') {
+      authoritativeArenaRef.current = null;
+      visualAheadStepsRef.current = 0;
+      localPendingDirRef.current = null;
+      lastPublishedArenaRef.current = null;
+      completedHostSessionRef.current = null;
       setArena((prev) => (prev ? null : prev));
       return;
     }
@@ -235,9 +248,9 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
           return prev;
         }
         recordedSnakeSessionRef.current = null;
+        completedHostSessionRef.current = null;
         completionPromiseRef.current = null;
-        prevApplesByUidRef.current = {};
-        eatingUntilTickRef.current = {};
+        recordingPromiseRef.current = null;
         inputSeqRef.current = 0;
         lastAppliedInputSeqRef.current = {};
         lastPublishedArenaRef.current = null;
@@ -384,6 +397,7 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
   }, [room, uid, isSignedInAccount, profile, arena]);
 
   const roomCode = room?.roomCode ?? null;
+  const roomHostUid = room?.hostUid ?? undefined;
   const roomStatus = room?.status ?? null;
   const roomRoundNumber = room?.roundNumber ?? 1;
   const roomStartedAt = room?.startedAt ?? room?.lastActivityAt ?? null;
@@ -402,13 +416,13 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
           playWin();
         }
         if (shouldPublishSnakeSnapshot(lastPublishedArenaRef.current, next)) {
-          schedulePublishState(roomCode, next);
+          schedulePublishState(roomCode, next, roomHostUid);
         }
         return next;
       });
     }, MP_SNAKE_TICK_MS);
     return () => clearInterval(interval);
-  }, [isHost, roomCode, arenaSessionId, arenaStatus, playWin, schedulePublishState]);
+  }, [isHost, roomCode, roomHostUid, arenaSessionId, arenaStatus, playWin, schedulePublishState]);
 
   // HOST ONLY: Subscribe to per-player steering inputs from `rooms/{roomCode}/snakeInputs`
   // and apply validated direction updates for each participant's own snake.
@@ -712,46 +726,6 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
     );
   }
 
-  const appleSet = new Set(arena.apples.map(pointKey));
-  const obstacleSet = new Set(arena.obstacles.map(pointKey));
-  const cellToSnakeSegment = new Map<
-    string,
-    {
-      color: string;
-      isHead: boolean;
-      isTail: boolean;
-      direction: SnakeDirection;
-      showTongue: boolean;
-      isEating: boolean;
-    }
-  >();
-
-  arena.playerOrder.forEach((pUid, playerIndex) => {
-    const s = arena.snakes[pUid];
-    if (!s || !s.alive) return;
-    const prevApples = prevApplesByUidRef.current[pUid] ?? 0;
-    if (s.applesCollected > prevApples) {
-      eatingUntilTickRef.current[pUid] = arena.tick + 2;
-    }
-    prevApplesByUidRef.current[pUid] = s.applesCollected;
-    const isEating = arena.tick <= (eatingUntilTickRef.current[pUid] ?? -1);
-    const showTongue =
-      arena.status === 'in_progress' &&
-      arena.tick > 0 &&
-      (arena.tick + playerIndex * 3) % 10 === 0;
-
-    s.segments.forEach((seg, i) => {
-      cellToSnakeSegment.set(pointKey(seg), {
-        color: s.color,
-        isHead: i === 0,
-        isTail: i > 0 && i === s.segments.length - 1,
-        direction: s.direction,
-        showTongue,
-        isEating,
-      });
-    });
-  });
-
   const mySnake = uid ? arena.snakes[uid] : null;
   const rankedSnakes = [...arena.playerOrder]
     .map((u) => arena.snakes[u])
@@ -812,7 +786,7 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
         </div>
       )}
 
-      {/* Shared 26x26 Multiplayer Arena (Swipe directly on board on touch devices) */}
+      {/* Shared 26x26 Multiplayer Arena (60 FPS Interpolated Canvas + Touch Swipe) */}
       <div
         onTouchStart={handleBoardTouchStart}
         onTouchMove={handleBoardTouchMove}
@@ -821,57 +795,7 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
         data-testid="snake-mp-grid"
         className="relative aspect-square w-full max-w-[520px] mx-auto rounded-2xl bg-[#120E24] border-2 border-[#56E0CB]/70 p-1.5 touch-none overscroll-none select-none overflow-hidden"
       >
-        <div
-          className="grid w-full h-full gap-[1px]"
-          style={{
-            gridTemplateColumns: `repeat(${arena.gridSize}, minmax(0, 1fr))`,
-            gridTemplateRows: `repeat(${arena.gridSize}, minmax(0, 1fr))`,
-          }}
-        >
-          {Array.from({ length: arena.gridSize * arena.gridSize }).map((_, idx) => {
-            const x = idx % arena.gridSize;
-            const y = Math.floor(idx / arena.gridSize);
-            const key = `${x},${y}`;
-            const snakeCell = cellToSnakeSegment.get(key);
-            const isApple = appleSet.has(key);
-            const isObstacle = obstacleSet.has(key);
-
-            if (snakeCell) {
-              if (snakeCell.isHead) {
-                return (
-                  <div
-                    key={key}
-                    className="relative bg-[#1A1533] flex items-center justify-center overflow-visible z-10"
-                    style={{ filter: `drop-shadow(0 0 4px ${snakeCell.color})` }}
-                  >
-                    <SnakeHeadSprite
-                      color={snakeCell.color}
-                      direction={snakeCell.direction}
-                      showTongue={snakeCell.showTongue}
-                      isEating={snakeCell.isEating}
-                    />
-                  </div>
-                );
-              }
-              return (
-                <div key={key} className="bg-[#1A1533] flex items-center justify-center">
-                  <SnakeBodySprite color={snakeCell.color} isTail={snakeCell.isTail} />
-                </div>
-              );
-            }
-            if (isApple) {
-              return (
-                <div key={key} className="bg-[#1A1533] flex items-center justify-center p-[1px]">
-                  <PixelAppleIcon className="w-full h-full" />
-                </div>
-              );
-            }
-            if (isObstacle) {
-              return <div key={key} className="bg-[#6B5B95] border border-[#FFC66D]/50 rounded-[1px]" />;
-            }
-            return <div key={key} className="bg-[#1A1533]" />;
-          })}
-        </div>
+        <SnakeArenaCanvas arena={arena} tickDurationMs={MP_SNAKE_TICK_MS} />
 
         {/* Completed Results Overlay -> Universal Return to Waiting Room */}
         {arena.status === 'completed' && (
@@ -936,13 +860,27 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
         )}
       </div>
 
-      {/* Subtle Mobile Swipe Hint */}
-      <p
-        className="sm:hidden text-center text-[11px] text-[#FFF0D7]/55"
-        data-testid="snake-mp-swipe-hint"
-      >
-        Swipe directly on the arena to steer
-      </p>
+      {/* Subtle Mobile Swipe Hint & Active Transport Diagnostic */}
+      <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] text-[#FFF0D7]/55">
+        <span className="sm:hidden" data-testid="snake-mp-swipe-hint">
+          Swipe directly on the arena to steer
+        </span>
+        <span
+          data-testid="snake-sync-transport-badge"
+          className={`px-2 py-0.5 rounded-full border text-[10px] font-mono ${
+            getActiveSnakeSyncTransport() === 'rtdb'
+              ? 'bg-[#56E0CB]/12 border-[#56E0CB]/40 text-[#56E0CB]'
+              : 'bg-[#FFC66D]/10 border-[#FFC66D]/35 text-[#FFC66D]/85'
+          }`}
+        >
+          Sync:{' '}
+          {getActiveSnakeSyncTransport() === 'rtdb'
+            ? 'RTDB WebSocket'
+            : getActiveSnakeSyncTransport() === 'firestore'
+              ? 'Firestore Fallback'
+              : 'Local Test'}
+        </span>
+      </div>
 
       <RoomSocialBar room={room} uid={uid} isHost={isHost} compact={true} anchorMode="board" />
     </div>

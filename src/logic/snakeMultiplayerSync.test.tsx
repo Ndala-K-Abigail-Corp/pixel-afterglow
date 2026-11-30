@@ -16,6 +16,8 @@ import {
   applyPlayerJoinOrReconnect,
   applyReturnRoomToWaiting,
   buildInitialRoomDocument,
+  getRoomRoundNumber,
+  shouldAcceptIncomingRoomState,
 } from './multiplayerRoom';
 import {
   createSharedMultiplayerSnakeArenaFromRoom,
@@ -25,6 +27,8 @@ import {
 } from '../backend/snakeRealtimeEngine';
 import {
   advanceVisualSnakeFrame,
+  getActiveSnakeSyncTransport,
+  interpolateGridCoord,
   MAX_VISUAL_PREDICTION_TICKS,
   shouldAcceptAuthoritativeSnakeState,
   shouldPublishSnakeSnapshot,
@@ -281,6 +285,84 @@ describe('Multiplayer Snake — Host-Authoritative Sync, Non-Host Inputs & Winne
         nowMs: 1710000070000,
       })
     ).toThrow(/closed/i);
+
+    // CRITICAL REGRESSION: shouldAcceptIncomingRoomState MUST accept completed(r1) -> waiting(r2)
+    // so Return to Waiting Room never gets rejected and leaves players stuck on results!
+    expect(getRoomRoundNumber(completedRoom)).toBe(1);
+    expect(getRoomRoundNumber(waitingRound2)).toBe(2);
+    expect(shouldAcceptIncomingRoomState(completedRoom, waitingRound2)).toBe(true);
+    // And stale Round 1 completed snapshot arriving after waiting(r2) MUST be rejected
+    expect(shouldAcceptIncomingRoomState(waitingRound2, completedRoom)).toBe(false);
+  });
+
+  it('interpolates adjacent cells smoothly at 60 FPS and snaps cleanly across wraparound edges', () => {
+    expect(interpolateGridCoord(4, 5, 0.5, 26)).toBeCloseTo(4.5, 5);
+    expect(interpolateGridCoord(10, 9, 0.25, 26)).toBeCloseTo(9.75, 5);
+    // Edge wraparound (25 -> 0): snaps cleanly instead of streaking across cells 24..1
+    expect(interpolateGridCoord(25, 0, 0.2, 26)).toBe(25);
+    expect(interpolateGridCoord(25, 0, 0.8, 26)).toBe(0);
+    // Transport resolves cleanly in offline test environment
+    expect(getActiveSnakeSyncTransport()).toBe('offline');
+  });
+
+  it('enforces game-specific player limits independently (TTT 2P, Memory Match 2-8P, Snake 2-10P) without universal override', () => {
+    // 1. Tic-Tac-Toe enforces strict 2-player limit (blocks 3rd player even in waiting room)
+    let tttRoom = buildInitialRoomDocument({
+      roomCode: 'TTT222',
+      gameType: 'tic-tac-toe',
+      hostUid: 'p1',
+      hostNickname: 'Player1',
+    });
+    tttRoom = applyPlayerJoinOrReconnect({ room: tttRoom, uid: 'p2', nickname: 'Player2', expectedGameType: 'tic-tac-toe' });
+    expect(tttRoom.maxPlayers).toBe(2);
+    expect(() =>
+      applyPlayerJoinOrReconnect({ room: tttRoom, uid: 'p3', nickname: 'Player3', expectedGameType: 'tic-tac-toe' })
+    ).toThrow(/full/i);
+
+    // 2. Memory Match supports up to 8 players and preserves custom cardCount across rounds
+    let mmRoom = buildInitialRoomDocument({
+      roomCode: 'MEM888',
+      gameType: 'memory-match',
+      hostUid: 'p1',
+      hostNickname: 'Player1',
+      memorySettings: { cardCount: 40, minPlayers: 2, maxPlayers: 8 },
+    });
+    for (let i = 2; i <= 8; i++) {
+      mmRoom = applyPlayerJoinOrReconnect({ room: mmRoom, uid: `p${i}`, nickname: `Player${i}`, expectedGameType: 'memory-match' });
+    }
+    expect(mmRoom.playerOrder).toHaveLength(8);
+    expect(mmRoom.memoryRoomSettings?.cardCount).toBe(40);
+    expect(() =>
+      applyPlayerJoinOrReconnect({ room: mmRoom, uid: 'p9', nickname: 'Player9', expectedGameType: 'memory-match' })
+    ).toThrow(/full/i);
+
+    // 3. Snake supports up to 10 players and blocks 11th player
+    let snkRoom = buildInitialRoomDocument({
+      roomCode: 'SNK100',
+      gameType: 'snake',
+      hostUid: 'p1',
+      hostNickname: 'Player1',
+      maxPlayers: 10,
+    });
+    for (let i = 2; i <= 10; i++) {
+      snkRoom = applyPlayerJoinOrReconnect({ room: snkRoom, uid: `p${i}`, nickname: `Player${i}`, expectedGameType: 'snake' });
+    }
+    expect(snkRoom.playerOrder).toHaveLength(10);
+    expect(() =>
+      applyPlayerJoinOrReconnect({ room: snkRoom, uid: 'p11', nickname: 'Player11', expectedGameType: 'snake' })
+    ).toThrow(/full/i);
+  });
+
+  it('validates database.rules.json enforces host-only state writes and self-only input writes for RTDB', () => {
+    const rtdbRules = JSON.parse(
+      fs.readFileSync(path.resolve(process.cwd(), 'database.rules.json'), 'utf8')
+    );
+    expect(rtdbRules.rules['.read']).toBe(false);
+    expect(rtdbRules.rules['.write']).toBe(false);
+    const stateRule = rtdbRules.rules.snakeSessions.$roomCode.state['.write'];
+    const inputRule = rtdbRules.rules.snakeSessions.$roomCode.inputs.$playerUid['.write'];
+    expect(stateRule).toContain("newData.child('hostUid').val() === auth.uid");
+    expect(inputRule).toContain('auth.uid === $playerUid');
   });
 
   it('non-host submits only its own steering inputs and renders authoritative host state including synchronized winner', async () => {
