@@ -5,6 +5,7 @@
 
 import React, { useEffect } from 'react';
 import { X, Sparkles, Terminal, ShieldCheck, Heart } from 'lucide-react';
+import { getAppVersionInfo } from '../../logic/appVersion';
 
 interface AboutModalProps {
   isOpen: boolean;
@@ -91,10 +92,18 @@ export const AboutModal: React.FC<AboutModalProps> = ({ isOpen, onClose }) => {
         </div>
 
         {/* Footer actions */}
-        <div className="mt-6 pt-4 border-t border-[#3D345F] flex items-center justify-between">
-          <span className="text-[11px] text-[#FFF0D7]/60 flex items-center gap-1">
-            Built for learners &amp; players <Heart className="w-3 h-3 text-[#FF776E] inline" />
-          </span>
+        <div className="mt-6 pt-4 border-t border-[#3D345F] flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-col gap-0.5">
+            <span className="text-[11px] text-[#FFF0D7]/60 flex items-center gap-1">
+              Built for learners &amp; players <Heart className="w-3 h-3 text-[#FF776E] inline" />
+            </span>
+            <span
+              className="text-[10px] font-mono text-[#56E0CB]/70"
+              data-testid="about-app-version"
+            >
+              Build {getAppVersionInfo().displayLabel}
+            </span>
+          </div>
           <button
             onClick={onClose}
             className="px-4 py-2 bg-[#FF776E] hover:bg-[#ff8f87] text-[#171329] font-bold text-xs uppercase tracking-wider rounded-lg transition-colors retro-btn"
