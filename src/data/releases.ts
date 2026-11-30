@@ -27,6 +27,33 @@ export interface ArcadeRelease {
  */
 export const ARCADE_RELEASES: readonly ArcadeRelease[] = [
   {
+    id: 'release-2026-11-word-guessing',
+    version: 'v2.3',
+    title: 'Word Guessing Cartridge & Installed PWA Update Improvements',
+    publishedAt: '2026-11-30',
+    published: true,
+    intro:
+      'Cartridge #04 is live! Crack mystery 4, 5, and 6-letter words in the brand-new Word Guessing game, alongside reliable installed-PWA update delivery.',
+    highlights: [
+      {
+        category: 'New Feature',
+        title: 'Word Guessing (Rookie 4L, Arcade 5L, Master 6L)',
+        details: [
+          'Three curated difficulty levels with colour-coded letter clues, custom on-screen keyboard, and full physical keyboard support.',
+          'Includes 6 brand-new Word Guessing achievements and private personal statistics.',
+        ],
+      },
+      {
+        category: 'Improvement',
+        title: 'Reliable PWA Updates & Mobile Polish',
+        details: [
+          'Custom Workbox service worker with NetworkFirst HTML navigation and safe in-match update deferral.',
+          'Responsive mobile hamburger navigation, Snake board swipe controls, and Memory Match pinch-to-zoom.',
+        ],
+      },
+    ],
+  },
+  {
     id: 'release-2026-11-snake-arcade',
     version: 'v2.2',
     title: 'Neon Snake, Virtual Arcade Rooms & Public Leaderboards',

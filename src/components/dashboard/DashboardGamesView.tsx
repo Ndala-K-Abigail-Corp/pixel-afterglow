@@ -6,11 +6,16 @@
 import React from 'react';
 import { Play, Sparkles, Clock } from 'lucide-react';
 import { GAMES_CATALOG } from '../../data/games';
-import { TicTacToeArt, MemoryMatchArt, SnakeArt } from '../pixel-art/GameThumbnails';
+import {
+  TicTacToeArt,
+  MemoryMatchArt,
+  SnakeArt,
+  WordGuessArt,
+} from '../pixel-art/GameThumbnails';
 import { useAudio } from '../../context/AudioContext';
 
 interface DashboardGamesViewProps {
-  onPlayGame: (gameId: 'memory-match' | 'tic-tac-toe' | 'snake') => void;
+  onPlayGame: (gameId: 'memory-match' | 'tic-tac-toe' | 'snake' | 'word-guessing') => void;
 }
 
 export const DashboardGamesView: React.FC<DashboardGamesViewProps> = ({ onPlayGame }) => {
@@ -44,6 +49,8 @@ export const DashboardGamesView: React.FC<DashboardGamesViewProps> = ({ onPlayGa
                 <TicTacToeArt />
               ) : game.id === 'snake' ? (
                 <SnakeArt />
+              ) : game.id === 'word-guessing' ? (
+                <WordGuessArt />
               ) : (
                 <MemoryMatchArt />
               )}
@@ -68,7 +75,7 @@ export const DashboardGamesView: React.FC<DashboardGamesViewProps> = ({ onPlayGa
                 type="button"
                   onClick={() => {
                     playClick();
-                    onPlayGame(game.id as 'memory-match' | 'tic-tac-toe' | 'snake');
+                    onPlayGame(game.id as 'memory-match' | 'tic-tac-toe' | 'snake' | 'word-guessing');
                   }}
                 className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl font-['Press_Start_2P'] text-[10px] uppercase text-[#171329] cursor-pointer"
                 style={{ backgroundColor: game.accentColor }}

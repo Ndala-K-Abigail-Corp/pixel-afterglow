@@ -10,12 +10,43 @@ import {
   isRemoteVersionNewer,
 } from './appVersion';
 
-/** Minimum interval between visibility/focus/online update checks (ms). */
+/** Minimum interval between visibility/focus/pageshow update checks (ms). */
 export const UPDATE_CHECK_THROTTLE_MS = 30_000;
 /** Periodic background update check interval while the app stays open (15 minutes). */
 export const UPDATE_CHECK_INTERVAL_MS = 15 * 60 * 1000;
-/** Fallback timeout if `controllerchange` doesn't fire after requesting SW activation. */
-export const UPDATE_RELOAD_FALLBACK_MS = 2_500;
+/** Max time to wait for an installing SW to finish downloading before activating. */
+export const WAIT_FOR_INSTALL_TIMEOUT_MS = 10_000;
+/** Max time to wait for `controllerchange` after posting `SKIP_WAITING`. */
+export const ACTIVATION_CONFIRM_TIMEOUT_MS = 5_000;
+
+export type SwRegistrationStatus = 'unsupported' | 'pending' | 'registered' | 'error';
+
+export type ActivationOutcome =
+  | 'idle'
+  | 'waiting-for-install'
+  | 'activating'
+  | 'controller-changed'
+  | 'timeout'
+  | 'reloaded-direct';
+
+export interface PwaUpdateDiagnostics {
+  appVersion: string;
+  currentBuildId: string;
+  remoteBuildId: string | null;
+  swRegistrationStatus: SwRegistrationStatus;
+  swScope: string | null;
+  hasController: boolean;
+  waitingWorkerState: string | null;
+  installingWorkerState: string | null;
+  activeWorkerState: string | null;
+  lastCheckAt: number | null;
+  lastCheckResult: string;
+  lastDetectedAt: number | null;
+  activationAttempted: boolean;
+  activationOutcome: ActivationOutcome;
+  controllerChanged: boolean;
+  lastError: string | null;
+}
 
 export interface PwaUpdateState {
   updateAvailable: boolean;
@@ -24,6 +55,7 @@ export interface PwaUpdateState {
   detectedBuildId: string | null;
   dismissed: boolean;
   deferredUntilSafe: boolean;
+  diagnostics: PwaUpdateDiagnostics;
 }
 
 export type RegisterServiceWorkerFn = (
@@ -37,8 +69,11 @@ export interface PwaUpdateManagerDeps {
   reloadFn?: () => void;
   nowFn?: () => number;
   currentBuildId?: string;
+  currentVersion?: string;
   /** Allow overriding production-only SW registration in tests. */
   enableSwRegistration?: boolean;
+  waitForInstallTimeoutMs?: number;
+  activationConfirmTimeoutMs?: number;
 }
 
 export interface PwaUpdateController {
@@ -53,17 +88,89 @@ export interface PwaUpdateController {
 }
 
 /**
+ * Waits until a registration has a `waiting` worker (either immediately, or by
+ * awaiting an in-progress `installing` worker or an `updatefound` event).
+ * Prevents premature reloads while the new SW is still downloading precache assets.
+ */
+async function waitForWaitingWorker(
+  registration: ServiceWorkerRegistration,
+  timeoutMs: number
+): Promise<ServiceWorker | null> {
+  if (registration.waiting) {
+    return registration.waiting;
+  }
+
+  return new Promise<ServiceWorker | null>((resolve) => {
+    let settled = false;
+    let trackedWorker: ServiceWorker | null = null;
+
+    const cleanup = () => {
+      registration.removeEventListener('updatefound', onUpdateFound);
+      if (trackedWorker) {
+        trackedWorker.removeEventListener('statechange', onStateChange);
+      }
+      clearTimeout(timer);
+    };
+
+    const finish = (worker: ServiceWorker | null) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(worker);
+    };
+
+    const onStateChange = () => {
+      if (registration.waiting) {
+        finish(registration.waiting);
+        return;
+      }
+      if (trackedWorker?.state === 'installed') {
+        finish(registration.waiting ?? trackedWorker);
+        return;
+      }
+      if (trackedWorker?.state === 'redundant') {
+        finish(null);
+      }
+    };
+
+    const track = (worker: ServiceWorker | null) => {
+      if (!worker || worker === trackedWorker) return;
+      if (trackedWorker) {
+        trackedWorker.removeEventListener('statechange', onStateChange);
+      }
+      trackedWorker = worker;
+      trackedWorker.addEventListener('statechange', onStateChange);
+      onStateChange();
+    };
+
+    const onUpdateFound = () => {
+      track(registration.installing);
+    };
+
+    const timer = setTimeout(() => {
+      finish(registration.waiting ?? null);
+    }, timeoutMs);
+
+    registration.addEventListener('updatefound', onUpdateFound);
+    if (registration.installing) {
+      track(registration.installing);
+    }
+  });
+}
+
+/**
  * Framework-agnostic PWA update controller using the standard Service Worker API
- * (`updateViaCache: 'none'`) paired with Workbox `registerType: 'prompt'`.
+ * (`updateViaCache: 'none'`) paired with our custom Workbox SW (`src/sw.ts`).
  *
- * - Registers `/sw.js` with `updateViaCache: 'none'` so browsers never serve a cached SW script.
- * - Detects waiting service workers on startup and via `updatefound` -> `installed`.
- * - Checks for updates on startup, `visibilitychange` (returning users after inactivity),
- *   window `focus`, network reconnect (`online`), and periodic 15-minute intervals.
- * - Cross-checks `/version.json` (`cache: 'no-store'`) so returning users are never
- *   trapped by throttled SW checks or stale caches.
- * - Activates the waiting SW via `{ type: 'SKIP_WAITING' }` and performs a single guarded
- *   reload only when triggered (by the player or after a deferred safe gameplay boundary).
+ * Key guarantees for installed PWAs:
+ * - Awaits SW registration BEFORE running the initial update check so `registration.update()`
+ *   is never skipped on startup.
+ * - Replies `{ managed: true }` to `PWA_CLIENT_HANDSHAKE` pings from `src/sw.ts` so managed
+ *   clients stay safely in `waiting` while legacy pre-fix PWAs automatically unstick.
+ * - Checks on startup, `visibilitychange`, `focus`, `pageshow` (bfcache), `online`, and
+ *   every 15 minutes while visible.
+ * - `applyUpdate()` awaits any `installing` worker until it reaches `waiting`, posts
+ *   `SKIP_WAITING`, waits for genuine `controllerchange`, and reloads exactly once.
  */
 export function createPwaUpdateController(deps: PwaUpdateManagerDeps = {}): PwaUpdateController {
   const fetchImpl =
@@ -76,10 +183,18 @@ export function createPwaUpdateController(deps: PwaUpdateManagerDeps = {}): PwaU
       }
     });
   const nowFn = deps.nowFn ?? (() => Date.now());
-  const currentBuildId = deps.currentBuildId ?? getAppVersionInfo().buildId;
+  const versionInfo = getAppVersionInfo();
+  const currentBuildId = deps.currentBuildId ?? versionInfo.buildId;
+  const currentVersion = deps.currentVersion ?? versionInfo.version;
   const shouldRegisterSw =
     deps.enableSwRegistration ??
     (typeof import.meta !== 'undefined' && Boolean(import.meta.env?.PROD));
+  const waitForInstallTimeoutMs = deps.waitForInstallTimeoutMs ?? WAIT_FOR_INSTALL_TIMEOUT_MS;
+  const activationConfirmTimeoutMs =
+    deps.activationConfirmTimeoutMs ?? ACTIVATION_CONFIRM_TIMEOUT_MS;
+
+  const readHasController = () =>
+    typeof navigator !== 'undefined' && Boolean(navigator.serviceWorker?.controller);
 
   let state: PwaUpdateState = {
     updateAvailable: false,
@@ -88,6 +203,27 @@ export function createPwaUpdateController(deps: PwaUpdateManagerDeps = {}): PwaU
     detectedBuildId: null,
     dismissed: false,
     deferredUntilSafe: false,
+    diagnostics: {
+      appVersion: currentVersion,
+      currentBuildId,
+      remoteBuildId: null,
+      swRegistrationStatus:
+        typeof navigator !== 'undefined' && 'serviceWorker' in navigator
+          ? 'pending'
+          : 'unsupported',
+      swScope: null,
+      hasController: readHasController(),
+      waitingWorkerState: null,
+      installingWorkerState: null,
+      activeWorkerState: null,
+      lastCheckAt: null,
+      lastCheckResult: 'not-checked',
+      lastDetectedAt: null,
+      activationAttempted: false,
+      activationOutcome: 'idle',
+      controllerChanged: false,
+      lastError: null,
+    },
   };
 
   const listeners = new Set<(next: PwaUpdateState) => void>();
@@ -96,8 +232,29 @@ export function createPwaUpdateController(deps: PwaUpdateManagerDeps = {}): PwaU
   let hasTriggeredReload = false;
   let started = false;
 
-  const emit = (patch: Partial<PwaUpdateState>) => {
-    state = { ...state, ...patch };
+  const syncWorkerDiagnostics = (
+    reg: ServiceWorkerRegistration | null
+  ): Partial<PwaUpdateDiagnostics> => ({
+    swScope: reg?.scope ?? state.diagnostics.swScope,
+    hasController: readHasController(),
+    waitingWorkerState: reg?.waiting?.state ?? null,
+    installingWorkerState: reg?.installing?.state ?? null,
+    activeWorkerState: reg?.active?.state ?? null,
+  });
+
+  const emit = (
+    patch: Partial<Omit<PwaUpdateState, 'diagnostics'>>,
+    diagPatch?: Partial<PwaUpdateDiagnostics>
+  ) => {
+    state = {
+      ...state,
+      ...patch,
+      diagnostics: {
+        ...state.diagnostics,
+        ...syncWorkerDiagnostics(registrationRef),
+        ...(diagPatch ?? {}),
+      },
+    };
     listeners.forEach((fn) => fn(state));
   };
 
@@ -107,45 +264,59 @@ export function createPwaUpdateController(deps: PwaUpdateManagerDeps = {}): PwaU
     reloadFn();
   };
 
-  const markUpdateAvailable = (remoteBuildId: string | null) => {
+  const markUpdateAvailable = (remoteBuildId: string | null, reason: string) => {
     const isDifferentBuild =
       Boolean(remoteBuildId) && remoteBuildId !== state.detectedBuildId;
-    emit({
-      updateAvailable: true,
-      detectedBuildId: remoteBuildId ?? state.detectedBuildId,
-      dismissed: isDifferentBuild ? false : state.dismissed,
-    });
+    emit(
+      {
+        updateAvailable: true,
+        detectedBuildId: remoteBuildId ?? state.detectedBuildId,
+        dismissed: isDifferentBuild ? false : state.dismissed,
+      },
+      {
+        remoteBuildId: remoteBuildId ?? state.diagnostics.remoteBuildId,
+        lastDetectedAt: nowFn(),
+        lastCheckResult: reason,
+      }
+    );
   };
 
   const attachRegistrationListeners = (registration: ServiceWorkerRegistration) => {
     registrationRef = registration;
+    emit({}, { swRegistrationStatus: 'registered', lastError: null });
 
-    // A new service worker was already installed and waiting before this page loaded
     if (registration.waiting) {
       console.info(
         `[Pixel Afterglow] Waiting service worker detected on load (current build ${currentBuildId}).`
       );
-      markUpdateAvailable(state.detectedBuildId);
+      markUpdateAvailable(state.detectedBuildId, 'waiting-sw-on-load');
     }
 
-    const handleUpdateFound = () => {
-      const installing = registration.installing;
+    const trackInstalling = (installing: ServiceWorker | null) => {
       if (!installing) return;
+      emit({}, { installingWorkerState: installing.state });
       installing.addEventListener('statechange', () => {
+        emit({}, { installingWorkerState: installing.state });
         if (installing.state === 'installed') {
-          if (typeof navigator !== 'undefined' && navigator.serviceWorker?.controller) {
+          if (readHasController()) {
             console.info(
               `[Pixel Afterglow] New service worker installed and waiting (current build ${currentBuildId}).`
             );
-            markUpdateAvailable(state.detectedBuildId);
+            markUpdateAvailable(state.detectedBuildId, 'sw-installed-waiting');
           } else {
-            emit({ offlineReady: true });
+            emit({ offlineReady: true }, { lastCheckResult: 'offline-ready' });
           }
         }
       });
     };
 
-    registration.addEventListener('updatefound', handleUpdateFound);
+    if (registration.installing) {
+      trackInstalling(registration.installing);
+    }
+
+    registration.addEventListener('updatefound', () => {
+      trackInstalling(registration.installing);
+    });
   };
 
   const checkForUpdates = async (force = false): Promise<boolean> => {
@@ -156,34 +327,60 @@ export function createPwaUpdateController(deps: PwaUpdateManagerDeps = {}): PwaU
     lastCheckAt = now;
 
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      emit({}, { lastCheckAt: now, lastCheckResult: 'offline-skipped' });
       return state.updateAvailable;
     }
 
     let foundUpdate = false;
+    let resultLabel = 'up-to-date';
 
-    // 1. Ask the browser to check `/sw.js` for a byte-different service worker
+    // 1. Trigger browser byte-check on `/sw.js`
     if (registrationRef && typeof registrationRef.update === 'function') {
       try {
         await registrationRef.update();
         if (registrationRef.waiting) {
           foundUpdate = true;
-          markUpdateAvailable(state.detectedBuildId);
+          resultLabel = 'sw-waiting';
+          markUpdateAvailable(state.detectedBuildId, resultLabel);
+        } else if (registrationRef.installing) {
+          resultLabel = 'sw-installing';
         }
-      } catch {
-        // Offline or transient SW check failure — ignore safely
+      } catch (err) {
+        emit(
+          {},
+          {
+            lastCheckAt: now,
+            lastError: err instanceof Error ? err.message : 'SW update check failed',
+          }
+        );
       }
     }
 
-    // 2. Cross-check `/version.json` with `cache: 'no-store'` for returning users
+    // 2. Cross-check `/version.json` with `cache: 'no-store'`
     if (fetchImpl) {
       const remote = await fetchLatestRemoteVersion(fetchImpl);
-      if (remote && isRemoteVersionNewer(currentBuildId, remote.buildId)) {
-        foundUpdate = true;
-        console.info(
-          `[Pixel Afterglow] New deployment detected: ${remote.version} (${remote.buildId}) vs running ${currentBuildId}.`
-        );
-        markUpdateAvailable(remote.buildId);
+      if (remote) {
+        if (isRemoteVersionNewer(currentBuildId, remote.buildId)) {
+          foundUpdate = true;
+          resultLabel = 'remote-version-newer';
+          console.info(
+            `[Pixel Afterglow] New deployment detected: ${remote.version} (${remote.buildId}) vs running ${currentBuildId}.`
+          );
+          markUpdateAvailable(remote.buildId, resultLabel);
+          // Ensure SW update is also triggered if registration exists
+          if (registrationRef && !registrationRef.waiting && !registrationRef.installing) {
+            void registrationRef.update().catch(() => {});
+          }
+        } else {
+          emit({}, { remoteBuildId: remote.buildId });
+        }
       }
+    }
+
+    if (!foundUpdate) {
+      emit({}, { lastCheckAt: now, lastCheckResult: resultLabel });
+    } else {
+      emit({}, { lastCheckAt: now });
     }
 
     return foundUpdate || state.updateAvailable;
@@ -191,31 +388,78 @@ export function createPwaUpdateController(deps: PwaUpdateManagerDeps = {}): PwaU
 
   const applyUpdate = async (): Promise<void> => {
     if (state.isUpdating || hasTriggeredReload) return;
-    emit({ isUpdating: true, deferredUntilSafe: false });
-
-    const fallbackTimer = setTimeout(() => {
-      triggerGuardedReload();
-    }, UPDATE_RELOAD_FALLBACK_MS);
+    emit(
+      { isUpdating: true, deferredUntilSafe: false },
+      { activationAttempted: true, activationOutcome: 'waiting-for-install', lastError: null }
+    );
 
     try {
-      if (registrationRef?.waiting) {
-        registrationRef.waiting.postMessage({ type: 'SKIP_WAITING' });
-        return;
-      }
+      // If we have an SW registration, make sure the new worker has actually finished
+      // installing into `waiting` before posting SKIP_WAITING (fixes premature reload race!)
+      if (registrationRef) {
+        let waitingWorker = registrationRef.waiting;
 
-      // If no waiting worker yet, try one quick SW update check before reloading
-      if (registrationRef && typeof registrationRef.update === 'function') {
-        await registrationRef.update().catch(() => {});
-        if (registrationRef.waiting) {
-          registrationRef.waiting.postMessage({ type: 'SKIP_WAITING' });
+        if (!waitingWorker) {
+          if (typeof registrationRef.update === 'function') {
+            await registrationRef.update().catch(() => {});
+          }
+          waitingWorker =
+            registrationRef.waiting ??
+            (await waitForWaitingWorker(registrationRef, waitForInstallTimeoutMs));
+        }
+
+        if (waitingWorker) {
+          emit({}, { activationOutcome: 'activating', waitingWorkerState: waitingWorker.state });
+
+          // Wait for controllerchange (confirmed activation) with explicit timeout diagnosis
+          const activated = await new Promise<boolean>((resolve) => {
+            let done = false;
+            const finish = (ok: boolean) => {
+              if (done) return;
+              done = true;
+              clearTimeout(timer);
+              if (typeof navigator !== 'undefined' && navigator.serviceWorker) {
+                navigator.serviceWorker.removeEventListener('controllerchange', onChange);
+              }
+              resolve(ok);
+            };
+            const onChange = () => finish(true);
+            const timer = setTimeout(() => finish(false), activationConfirmTimeoutMs);
+
+            if (typeof navigator !== 'undefined' && navigator.serviceWorker) {
+              navigator.serviceWorker.addEventListener('controllerchange', onChange);
+            }
+            waitingWorker.postMessage({ type: 'SKIP_WAITING' });
+          });
+
+          if (activated) {
+            emit({}, { controllerChanged: true, activationOutcome: 'controller-changed' });
+            triggerGuardedReload();
+            return;
+          }
+
+          // Activation timed out without controllerchange — record explicitly & reload once
+          // (NetworkFirst navigation will still fetch fresh HTML when online)
+          console.warn(
+            `[Pixel Afterglow] SKIP_WAITING timed out after ${activationConfirmTimeoutMs}ms without controllerchange; falling back to reload.`
+          );
+          emit({}, { activationOutcome: 'timeout' });
+          triggerGuardedReload();
           return;
         }
       }
 
-      clearTimeout(fallbackTimer);
+      // No waiting SW (e.g. non-SW browser or SW already activated via legacy unsticking)
+      emit({}, { activationOutcome: 'reloaded-direct' });
       triggerGuardedReload();
-    } catch {
-      clearTimeout(fallbackTimer);
+    } catch (err) {
+      emit(
+        { isUpdating: false },
+        {
+          activationOutcome: 'timeout',
+          lastError: err instanceof Error ? err.message : 'Update activation error',
+        }
+      );
       triggerGuardedReload();
     }
   };
@@ -240,8 +484,17 @@ export function createPwaUpdateController(deps: PwaUpdateManagerDeps = {}): PwaU
     started = true;
 
     const handleControllerChange = () => {
+      emit({}, { controllerChanged: true, hasController: readHasController() });
       if (state.isUpdating) {
+        emit({}, { activationOutcome: 'controller-changed' });
         triggerGuardedReload();
+      }
+    };
+
+    // Respond to handshake pings from installing src/sw.ts so managed clients stay in `waiting`
+    const handleSwMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'PWA_CLIENT_HANDSHAKE' && event.ports?.[0]) {
+        event.ports[0].postMessage({ managed: true });
       }
     };
 
@@ -252,11 +505,14 @@ export function createPwaUpdateController(deps: PwaUpdateManagerDeps = {}): PwaU
 
     if (hasSwSupport) {
       navigator.serviceWorker.addEventListener('controllerchange', handleControllerChange);
+      navigator.serviceWorker.addEventListener('message', handleSwMessage);
+
       if (shouldRegisterSw) {
         const registerFn: RegisterServiceWorkerFn =
           deps.registerSwFn ??
           ((url, opts) => navigator.serviceWorker.register(url, opts));
 
+        // Await registration BEFORE initial checkForUpdates so registrationRef is ready!
         void registerFn('/sw.js', { scope: '/', updateViaCache: 'none' })
           .then((registration) => {
             if (registration) {
@@ -265,12 +521,24 @@ export function createPwaUpdateController(deps: PwaUpdateManagerDeps = {}): PwaU
           })
           .catch((error) => {
             console.warn('[Pixel Afterglow] Service worker registration failed:', error);
+            emit(
+              {},
+              {
+                swRegistrationStatus: 'error',
+                lastError: error instanceof Error ? error.message : String(error),
+              }
+            );
+          })
+          .finally(() => {
+            void checkForUpdates(true);
           });
+      } else {
+        void checkForUpdates(true);
       }
+    } else {
+      emit({}, { swRegistrationStatus: 'unsupported' });
+      void checkForUpdates(true);
     }
-
-    // Perform an initial remote version check on startup
-    void checkForUpdates(true);
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
@@ -280,12 +548,18 @@ export function createPwaUpdateController(deps: PwaUpdateManagerDeps = {}): PwaU
     const handleFocus = () => {
       void checkForUpdates(false);
     };
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        void checkForUpdates(true);
+      }
+    };
     const handleOnline = () => {
       void checkForUpdates(true);
     };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('focus', handleFocus);
+    window.addEventListener('pageshow', handlePageShow);
     window.addEventListener('online', handleOnline);
 
     const intervalId = window.setInterval(() => {
@@ -298,10 +572,12 @@ export function createPwaUpdateController(deps: PwaUpdateManagerDeps = {}): PwaU
       started = false;
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('pageshow', handlePageShow);
       window.removeEventListener('online', handleOnline);
       window.clearInterval(intervalId);
       if (hasSwSupport) {
         navigator.serviceWorker.removeEventListener('controllerchange', handleControllerChange);
+        navigator.serviceWorker.removeEventListener('message', handleSwMessage);
       }
     };
   };
@@ -325,7 +601,7 @@ export function createPwaUpdateController(deps: PwaUpdateManagerDeps = {}): PwaU
 
 let sharedController: PwaUpdateController | null = null;
 
-function getSharedPwaUpdateController(): PwaUpdateController {
+export function getSharedPwaUpdateController(): PwaUpdateController {
   if (!sharedController) {
     sharedController = createPwaUpdateController();
   }
@@ -378,6 +654,7 @@ export function usePwaUpdates(options: {
   ]);
 
   const applyUpdate = useCallback(() => controller.applyUpdate(), [controller]);
+  const checkForUpdates = useCallback((force = true) => controller.checkForUpdates(force), [controller]);
   const deferUpdateUntilSafe = useCallback(() => controller.deferUpdateUntilSafe(), [controller]);
   const cancelDeferredUpdate = useCallback(() => controller.cancelDeferredUpdate(), [controller]);
   const dismissUpdate = useCallback(() => controller.dismissUpdate(), [controller]);
@@ -385,6 +662,7 @@ export function usePwaUpdates(options: {
   return {
     ...updateState,
     applyUpdate,
+    checkForUpdates,
     deferUpdateUntilSafe,
     cancelDeferredUpdate,
     dismissUpdate,

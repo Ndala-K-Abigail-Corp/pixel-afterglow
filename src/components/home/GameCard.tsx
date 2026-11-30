@@ -107,7 +107,13 @@ export const GameCard: React.FC<GameCardProps> = ({ game, onPlay }) => {
 
           <div className="pt-4 border-t border-[#3D345F] flex flex-wrap items-center justify-between gap-3">
             <div className="text-[11px] text-[#FFF0D7]/60 font-mono">
-              {game.id === 'tic-tac-toe' ? 'PvP / PvC Modes' : 'Solo Arcade Recall'}
+              {game.id === 'tic-tac-toe'
+                ? 'PvP / PvC / Online'
+                : game.id === 'snake'
+                ? 'Solo & 2–10P Online'
+                : game.id === 'word-guessing'
+                ? 'Solo Word Puzzle'
+                : 'Solo & Online Recall'}
             </div>
 
             <button
