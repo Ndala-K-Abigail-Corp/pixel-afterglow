@@ -610,6 +610,44 @@ service cloud.firestore {
             || resource.data.uid == request.auth.uid
           );
       }
+
+      // Host-authoritative Multiplayer Snake state snapshots (host writes; active room members read)
+      match /snakeState/{docId} {
+        allow read: if isActiveParentRoomMember();
+        allow create, update: if isActiveParentRoomHost()
+          && docId == 'current'
+          && request.resource.data.sessionId is string
+          && request.resource.data.sessionId.size() >= 1
+          && request.resource.data.roundNumber is int
+          && request.resource.data.roundNumber >= 1
+          && request.resource.data.tick is int
+          && request.resource.data.tick >= 0
+          && request.resource.data.status in ['in_progress', 'completed']
+          && request.resource.data.playerOrder is list
+          && request.resource.data.snakes is map
+          && request.resource.data.apples is list
+          && request.resource.data.obstacles is list
+          && request.resource.data.winnerUids is list
+          && request.resource.data.isDraw is bool
+          && request.resource.data.updatedAt is number;
+        allow delete: if isActiveParentRoomHost();
+      }
+
+      // Per-player Multiplayer Snake steering inputs (each member writes ONLY their own UID doc)
+      match /snakeInputs/{playerUid} {
+        allow read: if isActiveParentRoomMember();
+        allow create, update: if isActiveParentRoomMember()
+          && request.auth.uid == playerUid
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.sessionId is string
+          && request.resource.data.sessionId.size() >= 1
+          && request.resource.data.direction in ['up', 'down', 'left', 'right']
+          && request.resource.data.seq is int
+          && request.resource.data.seq >= 1
+          && request.resource.data.updatedAt is number;
+        allow delete: if isActiveParentRoomHost()
+          || (isActiveParentRoomMember() && request.auth.uid == playerUid);
+      }
     }
 
     // Persistent player profiles: owner-only & admin reads (protects player emails from other players)
