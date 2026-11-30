@@ -684,7 +684,11 @@ export const ArcadeRoomsView: React.FC<ArcadeRoomsViewProps> = ({
                   : selectedRoom.activeSessionGameType === 'snake'
                     ? 'Neon Snake'
                     : 'Tic-Tac-Toe'}{' '}
-                · Session Code <strong className="text-[#FFC66D]">{selectedRoom.activeSessionRoomCode}</strong>
+                is active in this room · Room Code{' '}
+                <strong className="text-[#FFC66D]">{selectedRoom.inviteCode}</strong>
+                <span className="text-[#FFF0D7]/50 ml-1.5 font-mono text-[10px]">
+                  (Session #{selectedRoom.activeSessionRoomCode})
+                </span>
               </p>
             </div>
 
