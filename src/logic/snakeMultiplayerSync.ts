@@ -4,17 +4,24 @@
  */
 
 /**
- * Host-Authoritative Multiplayer Snake Synchronization Layer (Firestore Subcollections).
+ * Host-Authoritative Multiplayer Snake Synchronization Layer.
  *
- * Architecture:
+ * Transport Architecture:
+ * - Primary (Production): Firebase Realtime Database (`snakeSessions/{roomCode}`)
+ *   over persistent WebSockets when `VITE_FIREBASE_DATABASE_URL` is configured:
+ *   - `meta`: Host-managed session metadata & authorized participant roster
+ *   - `state`: Host-authoritative `MultiplayerSnakeArenaState` snapshots
+ *   - `inputs/{uid}`: Participant-owned steering inputs (`direction`, `seq`, `sessionId`)
+ * - Fallback (Zero-Config): Cloud Firestore subcollections
+ *   (`rooms/{roomCode}/snakeState/current` & `rooms/{roomCode}/snakeInputs/{uid}`)
+ *   when `VITE_FIREBASE_DATABASE_URL` is not configured.
+ *
+ * Invariants:
  * - Single authoritative simulation runs on the room host.
- * - Host publishes authoritative `MultiplayerSnakeArenaState` snapshots to
- *   `rooms/{roomCode}/snakeState/current` on state-changing events (turns, apples,
- *   eliminations, match completion) and on a controlled tick cadence.
- * - Each participant writes ONLY their own direction input to
- *   `rooms/{roomCode}/snakeInputs/{uid}` when they actually change direction.
  * - Non-host clients NEVER run an independent tick loop or declare an independent winner;
  *   they render the authoritative host snapshot and send only their own steering inputs.
+ * - RTDB empty-array / null stripping is normalized on read so clients always receive
+ *   complete, schema-safe `PublishedSnakeArenaDoc` objects.
  */
 
 import {
@@ -27,6 +34,7 @@ import {
 import {
   ref as rtdbRef,
   set as rtdbSet,
+  remove as rtdbRemove,
   onValue as rtdbOnValue,
 } from 'firebase/database';
 import {
@@ -36,8 +44,12 @@ import {
   isRealtimeDatabaseConfigured,
 } from '../lib/firebase';
 import { ROOMS_COLLECTION, normalizeRoomCode } from './multiplayerRoom';
-import type { MultiplayerSnakeArenaState } from '../backend/snakeRealtimeEngine';
-import { isOppositeDirection, movePoint, type SnakeDirection } from './snake';
+import {
+  MP_SNAKE_GRID_SIZE,
+  type MultiplayerSnakeArenaState,
+  type MultiplayerSnakePlayer,
+} from '../backend/snakeRealtimeEngine';
+import { isOppositeDirection, movePoint, type GridPoint, type SnakeDirection } from './snake';
 
 export const SNAKE_STATE_SUBCOLLECTION = 'snakeState';
 export const SNAKE_STATE_DOC_ID = 'current';
@@ -45,6 +57,7 @@ export const SNAKE_INPUTS_SUBCOLLECTION = 'snakeInputs';
 export const SNAKE_RTDB_ROOT = 'snakeSessions';
 
 export type SnakeSyncTransportKind = 'rtdb' | 'firestore' | 'offline';
+export type SnakeRealtimeSessionStatus = 'waiting' | 'in_progress' | 'completed' | 'closed';
 
 /**
  * Returns the active real-time transport for Multiplayer Snake:
@@ -90,6 +103,17 @@ export const SNAKE_SNAPSHOT_SYNC_EVERY_N_TICKS = 1;
  */
 export const MAX_VISUAL_PREDICTION_TICKS = 2;
 
+export interface SnakeSessionMetaDoc {
+  roomCode: string;
+  sessionId: string;
+  roundNumber: number;
+  hostUid: string;
+  participants: Record<string, true>;
+  status: SnakeRealtimeSessionStatus;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface SnakeDirectionInputDoc {
   uid: string;
   sessionId: string;
@@ -102,6 +126,134 @@ export type PublishedSnakeArenaDoc = MultiplayerSnakeArenaState & {
   hostUid?: string;
   updatedAt: number;
 };
+
+/**
+ * Builds the RTDB session metadata document used to authorize participant reads/writes
+ * and associate the real-time Snake transport with the Firestore room and round.
+ */
+export function buildSnakeSessionMetaDoc(params: {
+  roomCode: string;
+  sessionId: string;
+  roundNumber: number;
+  hostUid: string;
+  playerOrder: string[];
+  status: SnakeRealtimeSessionStatus;
+  createdAt?: number;
+  nowMs?: number;
+}): SnakeSessionMetaDoc {
+  const normalized = normalizeRoomCode(params.roomCode);
+  const now = params.nowMs ?? Date.now();
+  const createdAt = typeof params.createdAt === 'number' ? params.createdAt : now;
+  const participants: Record<string, true> = {};
+  if (params.hostUid) {
+    participants[params.hostUid] = true;
+  }
+  for (const uid of params.playerOrder) {
+    if (typeof uid === 'string' && uid.trim().length > 0) {
+      participants[uid] = true;
+    }
+  }
+  return {
+    roomCode: normalized,
+    sessionId: params.sessionId,
+    roundNumber: Math.max(1, Math.floor(params.roundNumber || 1)),
+    hostUid: params.hostUid,
+    participants,
+    status: params.status,
+    createdAt,
+    updatedAt: now,
+  };
+}
+
+function isGridPoint(value: unknown): value is GridPoint {
+  return (
+    Boolean(value) &&
+    typeof value === 'object' &&
+    typeof (value as GridPoint).x === 'number' &&
+    typeof (value as GridPoint).y === 'number'
+  );
+}
+
+function normalizeGridPoints(raw: unknown): GridPoint[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(isGridPoint);
+}
+
+function normalizeDirection(value: unknown): SnakeDirection {
+  if (value === 'up' || value === 'down' || value === 'left' || value === 'right') {
+    return value;
+  }
+  return 'right';
+}
+
+/**
+ * Normalizes a raw snapshot read from Firebase RTDB (or Firestore) into a complete
+ * `PublishedSnakeArenaDoc`.
+ *
+ * Critical for Firebase RTDB: RTDB omits empty arrays (`[]`) and `null` fields when
+ * serializing JSON (e.g., `winnerUids: []`, `completedAtMs: null`, `eliminatedAtTick: null`).
+ * This normalizer restores all missing arrays/nullables so client rendering and winner logic
+ * never encounter `undefined` properties.
+ */
+export function normalizeRtdbSnakeArenaState(raw: unknown): PublishedSnakeArenaDoc | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const record = raw as Record<string, unknown>;
+  if (typeof record.sessionId !== 'string' || typeof record.tick !== 'number') {
+    return null;
+  }
+
+  const playerOrder = Array.isArray(record.playerOrder)
+    ? record.playerOrder.filter((u): u is string => typeof u === 'string')
+    : [];
+
+  const rawSnakes =
+    record.snakes && typeof record.snakes === 'object'
+      ? (record.snakes as Record<string, unknown>)
+      : {};
+
+  const snakes: Record<string, MultiplayerSnakePlayer> = {};
+  for (const [uidKey, rawSnake] of Object.entries(rawSnakes)) {
+    if (!rawSnake || typeof rawSnake !== 'object') continue;
+    const s = rawSnake as Record<string, unknown>;
+    const direction = normalizeDirection(s.direction);
+    snakes[uidKey] = {
+      uid: typeof s.uid === 'string' ? s.uid : uidKey,
+      username: typeof s.username === 'string' ? s.username : 'Player',
+      color: typeof s.color === 'string' ? s.color : '#56E0CB',
+      segments: normalizeGridPoints(s.segments),
+      direction,
+      queuedDirection: normalizeDirection(s.queuedDirection ?? direction),
+      pendingGrowth: typeof s.pendingGrowth === 'number' ? s.pendingGrowth : 0,
+      score: typeof s.score === 'number' ? s.score : 0,
+      applesCollected: typeof s.applesCollected === 'number' ? s.applesCollected : 0,
+      snakesEaten: typeof s.snakesEaten === 'number' ? s.snakesEaten : 0,
+      alive: Boolean(s.alive),
+      eliminatedAtTick: typeof s.eliminatedAtTick === 'number' ? s.eliminatedAtTick : null,
+      eliminationReason: typeof s.eliminationReason === 'string' ? s.eliminationReason : null,
+      placement: typeof s.placement === 'number' ? s.placement : null,
+    };
+  }
+
+  return {
+    sessionId: record.sessionId,
+    roundNumber: typeof record.roundNumber === 'number' ? record.roundNumber : 1,
+    gridSize: typeof record.gridSize === 'number' ? record.gridSize : MP_SNAKE_GRID_SIZE,
+    tick: record.tick,
+    snakes,
+    playerOrder,
+    apples: normalizeGridPoints(record.apples),
+    obstacles: normalizeGridPoints(record.obstacles),
+    status: record.status === 'completed' ? 'completed' : 'in_progress',
+    winnerUids: Array.isArray(record.winnerUids)
+      ? record.winnerUids.filter((u): u is string => typeof u === 'string')
+      : [],
+    isDraw: Boolean(record.isDraw),
+    startedAtMs: typeof record.startedAtMs === 'number' ? record.startedAtMs : 0,
+    completedAtMs: typeof record.completedAtMs === 'number' ? record.completedAtMs : null,
+    ...(typeof record.hostUid === 'string' ? { hostUid: record.hostUid } : {}),
+    updatedAt: typeof record.updatedAt === 'number' ? record.updatedAt : Date.now(),
+  };
+}
 
 /**
  * Determines whether a client should accept an incoming authoritative Snake snapshot.
@@ -170,7 +322,7 @@ export function shouldPublishSnakeSnapshot(
 /**
  * Produces a strictly visual-only dead-reckoned frame for a joined client between
  * authoritative host snapshots so movement stays smooth (~135ms/cell) across
- * Firestore network jitter.
+ * network jitter.
  *
  * Authoritative invariants preserved:
  * - Bounded to at most `MAX_VISUAL_PREDICTION_TICKS` steps ahead of `base`.
@@ -232,8 +384,50 @@ export function advanceVisualSnakeFrame(
 }
 
 /**
+ * Host initializes or updates the RTDB session metadata (`snakeSessions/{roomCode}/meta`)
+ * and optionally clears stale `inputs` from previous rounds.
+ *
+ * Safe no-op when running on Firestore fallback or offline test mode.
+ */
+export async function initializeSnakeRealtimeSession(params: {
+  roomCode: string;
+  sessionId: string;
+  roundNumber: number;
+  hostUid: string;
+  playerOrder: string[];
+  status: SnakeRealtimeSessionStatus;
+  createdAt?: number;
+  clearInputs?: boolean;
+}): Promise<void> {
+  if (!isFirebaseConfigured()) return;
+  const normalized = normalizeRoomCode(params.roomCode);
+  if (!normalized || !params.hostUid) return;
+
+  const rtdb = getRealtimeDb();
+  if (!rtdb) return;
+
+  const metaDoc = buildSnakeSessionMetaDoc({
+    roomCode: normalized,
+    sessionId: params.sessionId,
+    roundNumber: params.roundNumber,
+    hostUid: params.hostUid,
+    playerOrder: params.playerOrder,
+    status: params.status,
+    createdAt: params.createdAt,
+  });
+
+  await rtdbSet(rtdbRef(rtdb, `${SNAKE_RTDB_ROOT}/${normalized}/meta`), metaDoc);
+
+  if (params.clearInputs) {
+    await rtdbRemove(rtdbRef(rtdb, `${SNAKE_RTDB_ROOT}/${normalized}/inputs`)).catch(() => {
+      // Clearing inputs is best-effort (node may not exist yet)
+    });
+  }
+}
+
+/**
  * Host publishes the latest authoritative Multiplayer Snake arena snapshot
- * to `rooms/{roomCode}/snakeState/current`.
+ * (RTDB WebSocket when configured, otherwise `rooms/{roomCode}/snakeState/current`).
  */
 export async function publishAuthoritativeSnakeState(
   roomCode: string,
@@ -270,6 +464,9 @@ export async function publishAuthoritativeSnakeState(
 /**
  * Non-host (and reconnecting) participants subscribe to the host's authoritative
  * Snake arena state (RTDB WebSocket when configured, otherwise Firestore subcollection).
+ *
+ * Includes bounded retry on transient RTDB startup permission timing (e.g., if a
+ * joined client attaches just milliseconds before the host's `meta` write settles).
  */
 export function subscribeToAuthoritativeSnakeState(
   roomCode: string,
@@ -288,20 +485,48 @@ export function subscribeToAuthoritativeSnakeState(
 
   const rtdb = getRealtimeDb();
   if (rtdb) {
+    let active = true;
+    let retryCount = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let currentUnsub: Unsubscribe = () => {};
     const stateRef = rtdbRef(rtdb, `${SNAKE_RTDB_ROOT}/${normalized}/state`);
-    return rtdbOnValue(
-      stateRef,
-      (snap) => {
-        if (!snap.exists()) return;
-        const data = snap.val() as PublishedSnakeArenaDoc;
-        if (data && typeof data.sessionId === 'string' && typeof data.tick === 'number') {
-          callbacks.onState(data);
+
+    const attach = () => {
+      if (!active) return;
+      currentUnsub = rtdbOnValue(
+        stateRef,
+        (snap) => {
+          retryCount = 0;
+          if (!snap.exists()) return;
+          const normalizedState = normalizeRtdbSnakeArenaState(snap.val());
+          if (normalizedState) {
+            callbacks.onState(normalizedState);
+          }
+        },
+        (error) => {
+          const isPermissionRace =
+            typeof error?.message === 'string' &&
+            error.message.toLowerCase().includes('permission_denied');
+          if (active && isPermissionRace && retryCount < 4) {
+            retryCount += 1;
+            retryTimer = setTimeout(attach, 250 * retryCount);
+            return;
+          }
+          callbacks.onError?.(error);
         }
-      },
-      (error) => {
-        callbacks.onError?.(error);
+      );
+    };
+
+    attach();
+
+    return () => {
+      active = false;
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
       }
-    );
+      currentUnsub();
+    };
   }
 
   const db = getFirestoreDb();
@@ -317,9 +542,9 @@ export function subscribeToAuthoritativeSnakeState(
     stateRef,
     (snap) => {
       if (!snap.exists()) return;
-      const data = snap.data() as PublishedSnakeArenaDoc;
-      if (data && typeof data.sessionId === 'string' && typeof data.tick === 'number') {
-        callbacks.onState(data);
+      const normalizedState = normalizeRtdbSnakeArenaState(snap.data());
+      if (normalizedState) {
+        callbacks.onState(normalizedState);
       }
     },
     (error) => {
