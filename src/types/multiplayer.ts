@@ -420,6 +420,15 @@ export interface MultiplayerRoomDocument {
   /** Game-specific state payloads */
   ticTacToeState: TicTacToeMultiplayerState | null;
   memoryMatchState: MemoryMatchMultiplayerState | null;
+  /** Authoritative completed Snake match summary persisted by host */
+  snakeMatchResult?: {
+    sessionId: string;
+    roundNumber: number;
+    winnerUids: string[];
+    isDraw: boolean;
+    scores: Record<string, number>;
+    completedAt: number;
+  } | null;
   /**
    * Persistent host-controlled Memory Match settings used for the NEXT match
    * (null for Tic-Tac-Toe). `maxPlayers` above always mirrors `memoryRoomSettings.maxPlayers`.

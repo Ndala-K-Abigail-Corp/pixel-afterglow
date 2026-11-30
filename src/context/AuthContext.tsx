@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import type { User } from 'firebase/auth';
 import { isFirebaseConfigured } from '../lib/firebase';
 import { subscribeToIdTokenChanges, signOutUser } from '../lib/auth';
@@ -11,14 +11,19 @@ import { fetchUserProfile } from '../logic/userProfile';
 import { savePreferredNickname } from '../logic/multiplayerRoom';
 import type { UserProfile } from '../types/profile';
 
+export type ProfileLoadStatus = 'idle' | 'loading' | 'loaded' | 'missing' | 'error';
+
 export interface AuthContextValue {
   user: User | null;
   uid: string | null;
   profile: UserProfile | null;
+  profileStatus: ProfileLoadStatus;
+  profileError: string | null;
   isAnonymous: boolean;
   isSignedInAccount: boolean;
   isAdmin: boolean;
   isLoadingAuth: boolean;
+  isLoadingProfile: boolean;
   needsProfileCompletion: boolean;
   refreshProfile: () => Promise<UserProfile | null>;
   refreshAdminClaim: () => Promise<boolean>;
@@ -31,22 +36,70 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [profileStatus, setProfileStatus] = useState<ProfileLoadStatus>('idle');
+  const [profileError, setProfileError] = useState<string | null>(null);
   const [isAdmin, setIsAdmin] = useState<boolean>(false);
   const [isLoadingAuth, setIsLoadingAuth] = useState<boolean>(() => isFirebaseConfigured());
 
+  const loadSeqRef = useRef<number>(0);
+  const loadedUidRef = useRef<string | null>(null);
+  const profileRef = useRef<UserProfile | null>(null);
+  profileRef.current = profile;
+
   const loadProfileForUser = useCallback(async (firebaseUser: User | null) => {
+    const seq = ++loadSeqRef.current;
+
     if (!firebaseUser || firebaseUser.isAnonymous) {
+      loadedUidRef.current = null;
       setProfile(null);
+      setProfileStatus('idle');
+      setProfileError(null);
       return null;
     }
+
+    const isSameLoadedUser =
+      loadedUidRef.current === firebaseUser.uid && Boolean(profileRef.current);
+
+    if (!isSameLoadedUser) {
+      setProfile(null);
+      setProfileStatus('loading');
+      setProfileError(null);
+    }
+
     try {
       const loaded = await fetchUserProfile(firebaseUser.uid);
-      setProfile(loaded);
-      if (loaded?.username) {
-        savePreferredNickname(loaded.username);
+      if (seq !== loadSeqRef.current) {
+        return null;
       }
-      return loaded;
-    } catch {
+      loadedUidRef.current = firebaseUser.uid;
+      if (loaded) {
+        setProfile(loaded);
+        setProfileStatus('loaded');
+        setProfileError(null);
+        if (loaded.username) {
+          savePreferredNickname(loaded.username);
+        }
+        return loaded;
+      }
+      setProfile(null);
+      setProfileStatus('missing');
+      setProfileError(null);
+      return null;
+    } catch (err) {
+      if (seq !== loadSeqRef.current) {
+        return null;
+      }
+      // Preserve an already-loaded profile for the same UID on transient refresh errors;
+      // otherwise enter explicit 'error' state (NEVER 'missing') so onboarding is not triggered.
+      if (!isSameLoadedUser) {
+        setProfile(null);
+        setProfileStatus('error');
+        setProfileError(
+          err instanceof Error && err.message
+            ? err.message
+            : 'Unable to load your player profile. Please try again.'
+        );
+      }
       return null;
     }
   }, []);
@@ -54,6 +107,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     if (!isFirebaseConfigured()) {
       setIsLoadingAuth(false);
+      setProfileStatus('idle');
       return;
     }
 
@@ -63,11 +117,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (!isMounted) return;
         setUser(nextUser);
         if (!nextUser || nextUser.isAnonymous) {
+          loadSeqRef.current += 1;
+          loadedUidRef.current = null;
           setProfile(null);
+          setProfileStatus('idle');
+          setProfileError(null);
           setIsAdmin(false);
           setIsLoadingAuth(false);
           return;
         }
+
+        const isSameLoadedUser =
+          loadedUidRef.current === nextUser.uid && Boolean(profileRef.current);
+        if (!isSameLoadedUser) {
+          setIsLoadingAuth(true);
+          setProfileStatus('loading');
+          setProfileError(null);
+        }
+
         // Verify administrator role exclusively via signed Firebase Auth custom claims
         void nextUser
           .getIdTokenResult()
@@ -79,6 +146,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           .catch(() => {
             if (isMounted) setIsAdmin(false);
           });
+
         void loadProfileForUser(nextUser).finally(() => {
           if (isMounted) {
             setIsLoadingAuth(false);
@@ -100,7 +168,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [loadProfileForUser]);
 
   const refreshProfile = useCallback(async () => {
-    return loadProfileForUser(user);
+    if (!user || user.isAnonymous) return null;
+    setIsLoadingAuth(true);
+    try {
+      return await loadProfileForUser(user);
+    } finally {
+      setIsLoadingAuth(false);
+    }
   }, [loadProfileForUser, user]);
 
   /**
@@ -123,16 +197,40 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [user]);
 
+  const setProfileState = useCallback((next: UserProfile | null) => {
+    setProfile(next);
+    if (next) {
+      loadedUidRef.current = next.uid;
+      setProfileStatus('loaded');
+      setProfileError(null);
+      if (next.username) {
+        savePreferredNickname(next.username);
+      }
+    } else {
+      loadedUidRef.current = null;
+      setProfileStatus('idle');
+      setProfileError(null);
+    }
+  }, []);
+
   const handleSignOut = useCallback(async () => {
     await signOutUser();
+    loadSeqRef.current += 1;
+    loadedUidRef.current = null;
     setUser(null);
     setProfile(null);
+    setProfileStatus('idle');
+    setProfileError(null);
     setIsAdmin(false);
+    setIsLoadingAuth(false);
   }, []);
 
   const isAnonymous = Boolean(user?.isAnonymous);
   const isSignedInAccount = Boolean(user && !user.isAnonymous);
-  const needsProfileCompletion = Boolean(isSignedInAccount && !isLoadingAuth && !profile);
+  const isLoadingProfile = profileStatus === 'loading';
+  const needsProfileCompletion = Boolean(
+    isSignedInAccount && !isLoadingAuth && profileStatus === 'missing' && !profile
+  );
 
   return (
     <AuthContext.Provider
@@ -140,14 +238,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         user,
         uid: user?.uid ?? null,
         profile,
+        profileStatus,
+        profileError,
         isAnonymous,
         isSignedInAccount,
         isAdmin,
         isLoadingAuth,
+        isLoadingProfile,
         needsProfileCompletion,
         refreshProfile,
         refreshAdminClaim,
-        setProfileState: setProfile,
+        setProfileState,
         signOut: handleSignOut,
       }}
     >
@@ -165,10 +266,13 @@ export function useAuth(): AuthContextValue {
       user: null,
       uid: null,
       profile: null,
+      profileStatus: 'idle',
+      profileError: null,
       isAnonymous: false,
       isSignedInAccount: false,
       isAdmin: false,
       isLoadingAuth: false,
+      isLoadingProfile: false,
       needsProfileCompletion: false,
       refreshProfile: async () => null,
       refreshAdminClaim: async () => false,

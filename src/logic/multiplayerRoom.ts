@@ -245,11 +245,15 @@ export function applyPlayerJoinOrReconnect(params: {
   }
 
   if (expectedGameType && room.gameType !== expectedGameType) {
+    const gameLabel =
+      room.gameType === 'tic-tac-toe'
+        ? 'Tic-Tac-Toe'
+        : room.gameType === 'snake'
+          ? 'Neon Snake'
+          : 'Memory Match';
     throw new MultiplayerRoomError(
       'INVALID_ROOM_CODE',
-      `Room ${room.roomCode} is for ${
-        room.gameType === 'tic-tac-toe' ? 'Tic-Tac-Toe' : 'Memory Match'
-      }.`
+      `Room ${room.roomCode} is for ${gameLabel}.`
     );
   }
 
@@ -1272,6 +1276,9 @@ export function detectActiveRoomSessionGameType(): MultiplayerGameType | null {
   if (loadActiveRoomSession('tic-tac-toe')) {
     return 'tic-tac-toe';
   }
+  if (loadActiveRoomSession('snake')) {
+    return 'snake';
+  }
   return null;
 }
 
@@ -1361,7 +1368,11 @@ export function buildRoomInvitationShareData(params: {
   const gameType = params.gameType ?? 'memory-match';
   const gameTitle =
     params.gameTitle ??
-    (gameType === 'tic-tac-toe' ? 'Tic-Tac-Toe' : 'Memory Match');
+    (gameType === 'tic-tac-toe'
+      ? 'Tic-Tac-Toe'
+      : gameType === 'snake'
+        ? 'Neon Snake'
+        : 'Memory Match');
   const invitationUrl = buildRoomInvitationUrl(
     normalizedCode,
     gameType,
@@ -1418,10 +1429,10 @@ export function parseRoomInvitationFromUrl(
   let rawRoomParam =
     params.get('room') ?? params.get('code') ?? params.get('invite') ?? '';
 
-  // Also support path segment e.g. /games/memory-match/NFGNTR
+  // Also support path segment e.g. /games/memory-match/NFGNTR or /games/snake/NFGNTR
   if (!rawRoomParam && pathname) {
     const pathMatch = pathname.match(
-      /^\/(?:games\/)?(?:memory-match|tic-tac-toe)\/([^/?#]+)$/i
+      /^\/(?:games\/)?(?:memory-match|tic-tac-toe|snake)\/([^/?#]+)$/i
     );
     if (pathMatch?.[1]) {
       rawRoomParam = decodeURIComponent(pathMatch[1]);
@@ -1440,7 +1451,9 @@ export function parseRoomInvitationFromUrl(
     lowerPath.includes('tic-tac-toe') ||
     lowerPath.includes('tictactoe')
       ? 'tic-tac-toe'
-      : 'memory-match';
+      : rawGameParam === 'snake' || lowerPath.includes('snake')
+        ? 'snake'
+        : 'memory-match';
 
   const normalizedRoomCode = normalizeRoomCode(rawRoomParam);
   const isValidFormat = isValidRoomCodeFormat(normalizedRoomCode);

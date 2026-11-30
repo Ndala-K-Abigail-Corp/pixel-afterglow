@@ -197,6 +197,7 @@ export const RoomPlayerSchema = z.object({
   symbol: z.enum(['X', 'O']).nullable().optional(),
   score: PlayerScoreSchema,
   rematchAccepted: z.boolean(),
+  isReady: z.boolean().optional(),
 });
 
 export const RoomMembershipSchema = z
@@ -352,8 +353,19 @@ export const MultiplayerRoomDocumentSchema = z
     status: RoomStatusSchema,
     hostUid: PlayerIdentitySchema,
     maxPlayers: RoomCapacitySchema,
+    roundNumber: z.number().int().min(1).optional(),
+    lastCompletedRound: z
+      .object({
+        roundNumber: z.number().int().min(1),
+        winnerNames: z.array(z.string()),
+        isDraw: z.boolean(),
+        completedAt: z.number().nonnegative(),
+        summaryText: z.string(),
+      })
+      .nullable()
+      .optional(),
     players: z.record(z.string(), RoomPlayerSchema),
-    playerOrder: z.array(PlayerIdentitySchema).max(8),
+    playerOrder: z.array(PlayerIdentitySchema).max(10),
     currentTurnUid: PlayerIdentitySchema.nullable(),
     createdAt: z.number().nonnegative(),
     lastActivityAt: z.number().nonnegative(),
@@ -362,6 +374,17 @@ export const MultiplayerRoomDocumentSchema = z
     expiresAt: z.number().nonnegative(),
     ticTacToeState: TicTacToeMultiplayerStateSchema.nullable(),
     memoryMatchState: MemoryMatchBoardStateSchema.nullable(),
+    snakeMatchResult: z
+      .object({
+        sessionId: z.string().min(1),
+        roundNumber: z.number().int().min(1),
+        winnerUids: z.array(PlayerIdentitySchema),
+        isDraw: z.boolean(),
+        scores: z.record(z.string(), z.number()),
+        completedAt: z.number().nonnegative(),
+      })
+      .nullable()
+      .optional(),
     memoryRoomSettings: MemoryRoomSettingsSchema.nullable().optional(),
   })
   .refine(

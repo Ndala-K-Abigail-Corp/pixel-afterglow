@@ -11,6 +11,7 @@ import {
   AlertTriangle,
   Skull,
   ShieldCheck,
+  Loader2,
 } from 'lucide-react';
 import { useMultiplayerRoom } from '../../hooks/useMultiplayerRoom';
 import { MultiplayerLobbyAndWaitingRoom } from '../multiplayer/MultiplayerLobbyAndWaitingRoom';
@@ -21,7 +22,8 @@ import {
   togglePlayerReady,
 } from '../../logic/multiplayerRoom';
 import {
-  createMultiplayerSnakeArena,
+  buildSnakeMultiplayerSessionId,
+  createSharedMultiplayerSnakeArenaFromRoom,
   MP_SNAKE_TICK_MS,
   queueMultiplayerSnakeDirection,
   stepMultiplayerSnakeTick,
@@ -112,30 +114,81 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
     playClick();
     setActionError(null);
 
-    const players = room.playerOrder.map((pUid) => ({
-      uid: pUid,
-      username: room.players[pUid]?.nickname ?? 'Player',
-    }));
-
+    let activeRoom: typeof room;
     try {
       const started = await startSnakeMultiplayerRoom(room.roomCode);
-      if (started) syncRoom?.(started);
-    } catch {
-      // Non-fatal if offline/test; arena still starts locally
+      if (started) {
+        activeRoom = started;
+        syncRoom?.(started);
+      } else {
+        // Offline / unconfigured Firebase fallback (e.g., local test mode)
+        const nowMs = Date.now();
+        activeRoom = {
+          ...room,
+          status: 'in_progress',
+          currentTurnUid: room.playerOrder[0] ?? null,
+          startedAt: nowMs,
+          completedAt: null,
+          lastActivityAt: nowMs,
+        };
+        syncRoom?.(activeRoom);
+      }
+    } catch (err) {
+      setActionError(getUserFriendlyMultiplayerError(err, 'start-game'));
+      return;
     }
 
     recordedSnakeSessionRef.current = null;
-    const freshArena = createMultiplayerSnakeArena({
-      sessionId: `snake_${room.roomCode}_r${room.roundNumber ?? 1}_${Date.now()}`,
-      roundNumber: room.roundNumber ?? 1,
-      players,
-    });
+    prevApplesByUidRef.current = {};
+    eatingUntilTickRef.current = {};
+    const freshArena = createSharedMultiplayerSnakeArenaFromRoom(activeRoom);
     setArena(freshArena);
   };
 
+  // Synchronize local Snake arena lifecycle with authoritative Firestore room status
+  // so non-host participants and reconnecting players transition seamlessly into the
+  // same active match when the host starts, and return together when the host resets.
+  useEffect(() => {
+    if (!room) {
+      setArena(null);
+      return;
+    }
+
+    if (room.status === 'waiting') {
+      setArena((prev) => (prev ? null : prev));
+      return;
+    }
+
+    if (room.status === 'in_progress' && room.playerOrder.length >= 2) {
+      const roundNumber = Math.max(1, Math.floor(room.roundNumber ?? 1));
+      const startedAtMs = room.startedAt ?? room.lastActivityAt ?? Date.now();
+      const expectedSessionId = buildSnakeMultiplayerSessionId(
+        room.roomCode,
+        roundNumber,
+        startedAtMs
+      );
+
+      setArena((prev) => {
+        if (prev && prev.sessionId === expectedSessionId) {
+          return prev;
+        }
+        recordedSnakeSessionRef.current = null;
+        prevApplesByUidRef.current = {};
+        eatingUntilTickRef.current = {};
+        return createSharedMultiplayerSnakeArenaFromRoom(room);
+      });
+    }
+  }, [
+    room?.roomCode,
+    room?.status,
+    room?.startedAt,
+    room?.roundNumber,
+    room?.playerOrder.length,
+    room,
+  ]);
+
   const handleReturnToWaiting = async () => {
     if (!room || !isHost) {
-      setArena(null);
       return;
     }
     playClick();
@@ -310,8 +363,8 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
     touchGestureRef.current = null;
   };
 
-  // Waiting room or lobby when no active arena
-  if (!room || !arena) {
+  // Waiting room or lobby when not in an active/completed match
+  if (!room || room.status === 'waiting') {
     return (
       <div className="space-y-3" data-testid="snake-multiplayer-lobby">
         <div className="max-w-xl mx-auto p-3 rounded-xl bg-[#201A36] border border-[#56E0CB]/40 text-xs text-[#FFF0D7]/80 flex items-start gap-2.5">
@@ -350,6 +403,70 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
             clearError();
           }}
         />
+      </div>
+    );
+  }
+
+  // Transitional state while arena initializes from an in_progress room snapshot
+  if (!arena) {
+    if (room.status === 'completed') {
+      const winnerNames = (room.snakeMatchResult?.winnerUids ?? [])
+        .map((w) => room.players[w]?.nickname ?? 'Player');
+      return (
+        <div
+          className="max-w-xl mx-auto space-y-4"
+          data-testid="snake-multiplayer-completed-reconnect"
+        >
+          <div className="p-6 rounded-2xl bg-[#201A36] border-2 border-[#FFC66D]/50 text-center space-y-3">
+            <Trophy className="w-8 h-8 text-[#FFC66D] mx-auto" />
+            <h2 className="font-['Press_Start_2P'] text-xs sm:text-sm text-[#FFC66D]">
+              {room.snakeMatchResult?.isDraw
+                ? 'DRAW MATCH!'
+                : winnerNames.length > 0
+                  ? `${winnerNames.join(' & ').toUpperCase()} WINS!`
+                  : 'MATCH COMPLETED!'}
+            </h2>
+            <p className="text-xs text-[#FFF0D7]/75">
+              Room <strong className="text-[#56E0CB]">{room.roomCode}</strong> is ready for the next round.
+            </p>
+            {isHost ? (
+              <button
+                type="button"
+                onClick={() => void handleReturnToWaiting()}
+                disabled={isReturningToWaiting}
+                data-testid="snake-mp-return-waiting-btn"
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#56E0CB] text-[#171329] font-['Press_Start_2P'] text-[10px] uppercase cursor-pointer disabled:opacity-50"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Return to Waiting Room</span>
+              </button>
+            ) : (
+              <p
+                className="text-xs text-[#FFC66D] inline-flex items-center justify-center gap-2"
+                data-testid="snake-mp-waiting-for-host"
+              >
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>Waiting for the host to return everyone to the waiting room...</span>
+              </p>
+            )}
+          </div>
+          <RoomSocialBar room={room} uid={uid} isHost={isHost} compact={true} />
+        </div>
+      );
+    }
+
+    return (
+      <div
+        className="max-w-xl mx-auto p-6 sm:p-8 rounded-2xl bg-[#292342]/90 border-2 border-[#56E0CB]/40 text-center space-y-3"
+        data-testid="snake-multiplayer-starting"
+      >
+        <Loader2 className="w-8 h-8 text-[#56E0CB] animate-spin mx-auto" />
+        <p className="font-['Press_Start_2P'] text-xs text-[#56E0CB] uppercase tracking-wider">
+          Starting Multiplayer Snake...
+        </p>
+        <p className="text-xs text-[#FFF0D7]/75">
+          Syncing arena for Room <strong>{room.roomCode}</strong>...
+        </p>
       </div>
     );
   }
@@ -544,16 +661,26 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
               ))}
             </div>
 
-            <button
-              type="button"
-              onClick={() => void handleReturnToWaiting()}
-              disabled={isReturningToWaiting}
-              data-testid="snake-mp-return-waiting-btn"
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#56E0CB] text-[#171329] font-['Press_Start_2P'] text-[10px] uppercase cursor-pointer"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Return to Waiting Room</span>
-            </button>
+            {isHost ? (
+              <button
+                type="button"
+                onClick={() => void handleReturnToWaiting()}
+                disabled={isReturningToWaiting}
+                data-testid="snake-mp-return-waiting-btn"
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#56E0CB] text-[#171329] font-['Press_Start_2P'] text-[10px] uppercase cursor-pointer disabled:opacity-50"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Return to Waiting Room</span>
+              </button>
+            ) : (
+              <p
+                className="text-xs text-[#FFC66D] inline-flex items-center justify-center gap-2"
+                data-testid="snake-mp-waiting-for-host"
+              >
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>Waiting for the host to return everyone to the waiting room...</span>
+              </p>
+            )}
           </div>
         )}
       </div>

@@ -94,7 +94,7 @@ import {
 } from './logic/arcadeRooms';
 
 function AppShell() {
-  const { isSignedInAccount, profile, needsProfileCompletion } = useAuth();
+  const { isSignedInAccount, profile, profileStatus, needsProfileCompletion } = useAuth();
   const arcadeData = usePlayerArcadeData();
 
   const [arcadeInviteCode, setArcadeInviteCode] = useState<string | null>(() =>
@@ -119,13 +119,17 @@ function AppShell() {
     if (invitation) {
       return invitation.gameType === 'tic-tac-toe'
         ? 'game-tic-tac-toe'
-        : 'game-memory-match';
+        : invitation.gameType === 'snake'
+          ? 'game-snake'
+          : 'game-memory-match';
     }
     const activeSessionGame = detectActiveRoomSessionGameType();
     if (activeSessionGame) {
       return activeSessionGame === 'tic-tac-toe'
         ? 'game-tic-tac-toe'
-        : 'game-memory-match';
+        : activeSessionGame === 'snake'
+          ? 'game-snake'
+          : 'game-memory-match';
     }
     return 'home';
   });
@@ -149,10 +153,10 @@ function AppShell() {
   const prevSignedInRef = useRef<boolean>(false);
 
   useEffect(() => {
-    if (needsProfileCompletion) {
+    if (needsProfileCompletion || (isSignedInAccount && profileStatus === 'error')) {
       setIsAuthModalOpen(true);
     }
-  }, [needsProfileCompletion]);
+  }, [needsProfileCompletion, isSignedInAccount, profileStatus]);
 
   // Default landing screen after registered user successfully signs in -> Arcade Home
   useEffect(() => {
@@ -193,7 +197,9 @@ function AppShell() {
         setCurrentView(
           invitation.gameType === 'tic-tac-toe'
             ? 'game-tic-tac-toe'
-            : 'game-memory-match'
+            : invitation.gameType === 'snake'
+              ? 'game-snake'
+              : 'game-memory-match'
         );
       }
     };
@@ -504,7 +510,9 @@ function AppShell() {
 
           {/* Persistent Arcade Room Return Strip when playing a Level-2 Game Session */}
           {activeArcadeContext &&
-            (currentView === 'game-memory-match' || currentView === 'game-tic-tac-toe') && (
+            (currentView === 'game-memory-match' ||
+              currentView === 'game-tic-tac-toe' ||
+              currentView === 'game-snake') && (
               <div
                 className="w-full bg-[#201A36] border-b border-[#56E0CB]/40 px-3 sm:px-6 py-1.5"
                 data-testid="active-arcade-return-banner"

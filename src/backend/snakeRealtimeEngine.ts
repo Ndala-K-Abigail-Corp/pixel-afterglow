@@ -36,6 +36,7 @@ import {
   type GridPoint,
   type SnakeDirection,
 } from '../logic/snake';
+import type { MultiplayerRoomDocument } from '../types/multiplayer';
 
 export const MP_SNAKE_GRID_SIZE = 26;
 export const MP_SNAKE_MIN_PLAYERS = 2;
@@ -212,6 +213,69 @@ export function createMultiplayerSnakeArena(params: {
     startedAtMs: params.startedAtMs ?? Date.now(),
     completedAtMs: null,
   };
+}
+
+/**
+ * Creates a deterministic pseudo-random generator (FNV-1a seed + Mulberry32)
+ * so every participant joining the same multiplayer Snake match initializes
+ * identical starting apple coordinates and arena state.
+ */
+export function createDeterministicSnakeRandom(seedInput: string): () => number {
+  let hash = 2166136261;
+  for (let i = 0; i < seedInput.length; i++) {
+    hash ^= seedInput.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  let state = hash >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Builds the canonical shared session identifier for a multiplayer Snake round
+ * from the authoritative Firestore room metadata.
+ */
+export function buildSnakeMultiplayerSessionId(
+  roomCode: string,
+  roundNumber: number,
+  startedAtMs: number
+): string {
+  return `snake_${roomCode.trim().toUpperCase()}_r${Math.max(1, Math.floor(roundNumber))}_${Math.floor(startedAtMs)}`;
+}
+
+/**
+ * Initializes the shared Multiplayer Snake arena deterministically from the
+ * Firestore room document so host, non-host, and reconnecting participants all
+ * enter the exact same session with matching players, colours, spawns, and apples.
+ */
+export function createSharedMultiplayerSnakeArenaFromRoom(
+  room: Pick<
+    MultiplayerRoomDocument,
+    'roomCode' | 'roundNumber' | 'startedAt' | 'lastActivityAt' | 'playerOrder' | 'players'
+  >
+): MultiplayerSnakeArenaState {
+  const roundNumber = Math.max(1, Math.floor(room.roundNumber ?? 1));
+  const startedAtMs = room.startedAt ?? room.lastActivityAt ?? Date.now();
+  const sessionId = buildSnakeMultiplayerSessionId(room.roomCode, roundNumber, startedAtMs);
+  const players = room.playerOrder
+    .filter((pUid) => Boolean(room.players[pUid]))
+    .map((pUid) => ({
+      uid: pUid,
+      username: room.players[pUid]?.nickname ?? 'Player',
+    }));
+
+  return createMultiplayerSnakeArena({
+    sessionId,
+    roundNumber,
+    players,
+    startedAtMs,
+    randomFn: createDeterministicSnakeRandom(sessionId),
+  });
 }
 
 /**

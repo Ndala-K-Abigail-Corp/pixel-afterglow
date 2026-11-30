@@ -16,7 +16,10 @@ import type {
   PlayerGameStatsDoc,
 } from '../types/arcadePlatform';
 import type { UserProfile } from '../types/profile';
-import type { MultiplayerRoomDocument } from '../types/multiplayer';
+import {
+  computeRoomExpiresAt,
+  type MultiplayerRoomDocument,
+} from '../types/multiplayer';
 import {
   applyMultiplayerResultToStats,
   buildGameResultId,
@@ -88,7 +91,10 @@ export async function startSnakeMultiplayerRoom(roomCode: string): Promise<Multi
       ...room,
       status: 'in_progress',
       currentTurnUid: room.playerOrder[0],
+      startedAt: nowMs,
+      completedAt: null,
       lastActivityAt: nowMs,
+      expiresAt: computeRoomExpiresAt('in_progress', nowMs),
     };
     tx.set(roomRef, updated);
     return updated;
@@ -122,7 +128,9 @@ export async function completeSnakeMultiplayerRoom(
       ...room,
       status: 'completed' as const,
       snakeMatchResult: result,
+      completedAt: result.completedAt,
       lastActivityAt: result.completedAt,
+      expiresAt: computeRoomExpiresAt('completed', result.completedAt),
     };
     tx.set(roomRef, updated);
     return updated;
