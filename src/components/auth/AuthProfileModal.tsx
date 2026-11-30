@@ -64,9 +64,14 @@ export const AuthProfileModal: React.FC<AuthProfileModalProps> = ({
   const {
     user,
     profile,
+    profileStatus,
+    profileError,
     isAnonymous,
     isSignedInAccount,
+    isLoadingAuth,
+    isLoadingProfile,
     needsProfileCompletion,
+    refreshProfile,
     setProfileState,
     signOut,
   } = useAuth();
@@ -91,6 +96,10 @@ export const AuthProfileModal: React.FC<AuthProfileModalProps> = ({
     setInfoMsg(null);
     setIsEditingProfile(false);
 
+    if (isSignedInAccount && (isLoadingAuth || isLoadingProfile || profileStatus === 'error')) {
+      return;
+    }
+
     if (needsProfileCompletion && user) {
       setMode('complete-profile');
       const suggestedName = (user.displayName || user.email?.split('@')[0] || '')
@@ -109,7 +118,17 @@ export const AuthProfileModal: React.FC<AuthProfileModalProps> = ({
     } else {
       setMode(initialMode);
     }
-  }, [isOpen, initialMode, isSignedInAccount, needsProfileCompletion, profile, user]);
+  }, [
+    isOpen,
+    initialMode,
+    isSignedInAccount,
+    isLoadingAuth,
+    isLoadingProfile,
+    profileStatus,
+    needsProfileCompletion,
+    profile,
+    user,
+  ]);
 
   if (!isOpen) {
     return null;
@@ -334,6 +353,9 @@ export const AuthProfileModal: React.FC<AuthProfileModalProps> = ({
     PROFILE_AVATARS.find((a) => a.id === (profile?.avatarId ?? avatarId)) ?? PROFILE_AVATARS[0];
   const profileCountry = profile ? getCountryByCode(profile.countryCode) : null;
 
+  const isProfileLoadingView = isSignedInAccount && (isLoadingAuth || isLoadingProfile);
+  const isProfileErrorView = isSignedInAccount && !isProfileLoadingView && profileStatus === 'error';
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-black/75 backdrop-blur-sm"
@@ -348,7 +370,11 @@ export const AuthProfileModal: React.FC<AuthProfileModalProps> = ({
           <div className="flex items-center gap-2 min-w-0">
             <Sparkles className="w-4 h-4 text-[#FFC66D] shrink-0" />
             <h2 className="font-['Press_Start_2P'] text-[10px] sm:text-xs text-[#FFF0D7] uppercase tracking-wider truncate">
-              {mode === 'signin'
+              {isProfileLoadingView
+                ? 'Loading Profile'
+                : isProfileErrorView
+                ? 'Profile Load Error'
+                : mode === 'signin'
                 ? 'Player Sign In'
                 : mode === 'register'
                 ? 'Create Account'
@@ -359,7 +385,7 @@ export const AuthProfileModal: React.FC<AuthProfileModalProps> = ({
                 : 'Player Profile'}
             </h2>
           </div>
-          {mode !== 'complete-profile' && (
+          {!isProfileLoadingView && mode !== 'complete-profile' && (
             <button
               type="button"
               onClick={onClose}
@@ -373,6 +399,59 @@ export const AuthProfileModal: React.FC<AuthProfileModalProps> = ({
         </div>
 
         <div className="p-4 sm:p-5 space-y-3.5 overflow-y-auto arcade-scrollbar flex-1 min-h-0">
+          {isProfileLoadingView ? (
+            <div
+              className="py-8 text-center space-y-3"
+              role="status"
+              data-testid="auth-profile-loading"
+            >
+              <Loader2 className="w-8 h-8 text-[#56E0CB] animate-spin mx-auto" />
+              <p className="font-['Press_Start_2P'] text-[10px] sm:text-xs text-[#56E0CB] uppercase tracking-wider">
+                Loading Your Arcade Profile...
+              </p>
+              <p className="text-xs text-[#FFF0D7]/75 max-w-sm mx-auto">
+                Retrieving your saved username, country, and arcade dashboard.
+              </p>
+            </div>
+          ) : isProfileErrorView ? (
+            <div
+              className="py-6 text-center space-y-4"
+              role="alert"
+              data-testid="auth-profile-error"
+            >
+              <AlertTriangle className="w-8 h-8 text-[#FF776E] mx-auto" />
+              <div className="space-y-1.5">
+                <p className="font-['Press_Start_2P'] text-[10px] sm:text-xs text-[#FF776E] uppercase tracking-wider">
+                  Could Not Load Profile
+                </p>
+                <p className="text-xs text-[#FFF0D7]/80 max-w-sm mx-auto">
+                  {profileError || 'A network or server error interrupted profile retrieval. Your existing account is safe.'}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    playClick();
+                    void refreshProfile();
+                  }}
+                  data-testid="auth-profile-retry-btn"
+                  className="px-4 py-2.5 rounded-xl bg-[#56E0CB] hover:bg-[#6eead8] text-[#171329] font-['Press_Start_2P'] text-[10px] uppercase cursor-pointer"
+                >
+                  Retry Loading Profile
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSignOut()}
+                  className="px-4 py-2.5 rounded-xl bg-[#171329] hover:bg-[#292342] border border-[#FFF0D7]/25 text-[#FFF0D7]/80 text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Sign Out</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
           {/* Guest Upgrade Notice */}
           {isAnonymous && (mode === 'signin' || mode === 'register') && (
             <div
@@ -926,6 +1005,8 @@ export const AuthProfileModal: React.FC<AuthProfileModalProps> = ({
                 Account ID: <span className="font-mono truncate">{profile.uid}</span>
               </p>
             </div>
+          )}
+            </>
           )}
         </div>
       </div>

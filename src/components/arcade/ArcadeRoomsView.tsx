@@ -62,7 +62,11 @@ import {
   subscribeToUserArcadeRooms,
   updatePersistentArcadeRoomSettings,
 } from '../../logic/arcadeRooms';
-import { saveActiveRoomSession, normalizeRoomCode } from '../../logic/multiplayerRoom';
+import {
+  saveActiveRoomSession,
+  normalizeRoomCode,
+  joinMultiplayerRoom,
+} from '../../logic/multiplayerRoom';
 import { getCountryByCode } from '../../data/countries';
 import { formatUserError } from '../../utils/userErrorFormatter';
 
@@ -326,7 +330,7 @@ export const ArcadeRoomsView: React.FC<ArcadeRoomsViewProps> = ({
     }
   };
 
-  const handleJoinActiveSession = () => {
+  const handleJoinActiveSession = async () => {
     if (
       !selectedRoom ||
       !selectedRoom.activeSessionId ||
@@ -336,17 +340,33 @@ export const ArcadeRoomsView: React.FC<ArcadeRoomsViewProps> = ({
       return;
     }
     playClick();
-    saveActiveRoomSession(
-      selectedRoom.activeSessionGameType,
-      selectedRoom.activeSessionRoomCode
-    );
-    onLaunchGameSession({
-      arcadeRoomId: selectedRoom.id,
-      arcadeRoomName: selectedRoom.name,
-      sessionId: selectedRoom.activeSessionId,
-      roomCode: selectedRoom.activeSessionRoomCode,
-      gameType: selectedRoom.activeSessionGameType,
-    });
+    setErrorMsg(null);
+    setIsBusy(true);
+    try {
+      if (!uid) {
+        await ensureAnonymousSession();
+      }
+      await joinMultiplayerRoom({
+        roomCode: selectedRoom.activeSessionRoomCode,
+        nickname: profile?.username || 'Guest Player',
+        expectedGameType: selectedRoom.activeSessionGameType,
+      });
+      saveActiveRoomSession(
+        selectedRoom.activeSessionGameType,
+        selectedRoom.activeSessionRoomCode
+      );
+      onLaunchGameSession({
+        arcadeRoomId: selectedRoom.id,
+        arcadeRoomName: selectedRoom.name,
+        sessionId: selectedRoom.activeSessionId,
+        roomCode: selectedRoom.activeSessionRoomCode,
+        gameType: selectedRoom.activeSessionGameType,
+      });
+    } catch (err) {
+      setErrorMsg(formatUserError(err, 'Could not join active game session.'));
+    } finally {
+      setIsBusy(false);
+    }
   };
 
   const handleEndActiveSession = async () => {
@@ -661,7 +681,9 @@ export const ArcadeRoomsView: React.FC<ArcadeRoomsViewProps> = ({
               <p className="text-xs text-[#FFF0D7]/85 mt-1">
                 {selectedRoom.activeSessionGameType === 'memory-match'
                   ? 'Memory Match'
-                  : 'Tic-Tac-Toe'}{' '}
+                  : selectedRoom.activeSessionGameType === 'snake'
+                    ? 'Neon Snake'
+                    : 'Tic-Tac-Toe'}{' '}
                 · Session Code <strong className="text-[#FFC66D]">{selectedRoom.activeSessionRoomCode}</strong>
               </p>
             </div>
@@ -669,9 +691,10 @@ export const ArcadeRoomsView: React.FC<ArcadeRoomsViewProps> = ({
             <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
-                onClick={handleJoinActiveSession}
+                onClick={() => void handleJoinActiveSession()}
+                disabled={isBusy}
                 data-testid="arcade-join-active-session-btn"
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#56E0CB] hover:bg-[#6eead8] text-[#171329] text-xs font-bold cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#56E0CB] hover:bg-[#6eead8] text-[#171329] text-xs font-bold cursor-pointer disabled:opacity-50"
               >
                 <Play className="w-3.5 h-3.5 fill-current" />
                 <span>Enter Session</span>

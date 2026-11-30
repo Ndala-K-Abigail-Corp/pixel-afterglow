@@ -8,6 +8,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   limit,
   onSnapshot,
@@ -51,8 +52,64 @@ import {
 } from './multiplayerRoom';
 
 export const ARCADE_ROOMS_COLLECTION = 'arcadeRooms';
+export const ARCADE_ROOM_CODES_COLLECTION = 'arcadeRoomCodes';
 export const ARCADE_MEMBERS_SUBCOLLECTION = 'members';
 export const ARCADE_SESSIONS_SUBCOLLECTION = 'sessions';
+
+export interface ArcadeRoomCodeReservation {
+  inviteCode: string;
+  arcadeRoomId: string;
+  ownerUid: string;
+  createdAt: number;
+}
+
+const MAX_ROOM_CODE_GENERATION_ATTEMPTS = 12;
+
+/**
+ * Generates a unique 6-character persistent arcade room code with collision checks
+ * and safe retries so two persistent rooms are never assigned the same code.
+ */
+export async function generateUniqueArcadeRoomCode(options?: {
+  codeGenerator?: () => string;
+  checkCodeExists?: (code: string) => Promise<boolean>;
+  maxAttempts?: number;
+}): Promise<string> {
+  const codeGenerator = options?.codeGenerator ?? generateRoomCode;
+  const maxAttempts = options?.maxAttempts ?? MAX_ROOM_CODE_GENERATION_ATTEMPTS;
+
+  const checkCodeExists =
+    options?.checkCodeExists ??
+    (async (candidate: string): Promise<boolean> => {
+      const db = getFirestoreDb();
+      const reservationSnap = await getDoc(doc(db, ARCADE_ROOM_CODES_COLLECTION, candidate));
+      if (reservationSnap.exists()) {
+        return true;
+      }
+      // Also check legacy persistent rooms created before atomic code reservations existed
+      const legacyQuery = query(
+        collection(db, ARCADE_ROOMS_COLLECTION),
+        where('inviteCode', '==', candidate),
+        limit(1)
+      );
+      const legacySnap = await getDocs(legacyQuery);
+      return !legacySnap.empty;
+    });
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const candidate = normalizeRoomCode(codeGenerator());
+    if (!isValidRoomCodeFormat(candidate)) {
+      continue;
+    }
+    const exists = await checkCodeExists(candidate);
+    if (!exists) {
+      return candidate;
+    }
+  }
+
+  throw new Error(
+    'Unable to generate a unique arcade room code right now. Please try again.'
+  );
+}
 
 export const ArcadeRoomNameSchema = z
   .string()
@@ -214,7 +271,9 @@ export function buildPersistentArcadeRoom(params: {
 }
 
 /**
- * Creates a new persistent user-owned arcade room in Firestore (`arcadeRooms/{id}` + `members/{ownerUid}`).
+ * Creates a new persistent user-owned arcade room in Firestore (`arcadeRooms/{id}` + `members/{ownerUid}`)
+ * with an atomic `arcadeRoomCodes/{inviteCode}` uniqueness reservation so the room receives
+ * one permanent, collision-free room code for its entire lifetime.
  * Strictly restricted to registered (non-anonymous) authenticated accounts.
  */
 export async function createPersistentArcadeRoom(params: {
@@ -228,24 +287,73 @@ export async function createPersistentArcadeRoom(params: {
 }): Promise<PersistentArcadeRoom> {
   const { uid } = assertRegisteredArcadeUser();
   const db = getFirestoreDb();
-  const inviteCode = generateRoomCode();
-  const roomId = `arc_${inviteCode.toLowerCase()}_${Date.now().toString(36)}`;
 
-  const { room, ownerMember } = buildPersistentArcadeRoom({
-    id: roomId,
-    inviteCode,
-    name: params.name,
-    ownerUid: uid,
-    ownerUsername: params.ownerUsername,
-    availableGames: params.availableGames,
-    visibility: params.visibility,
-    defaultMemoryCardCount: params.defaultMemoryCardCount,
-    countryCode: params.countryCode,
-    avatarId: params.avatarId,
-  });
+  let reservedCode: string | null = null;
+  let roomId = '';
+  let room: PersistentArcadeRoom | null = null;
+  let ownerMember: ArcadeRoomMember | null = null;
+
+  // Retry loop protects against concurrent race conditions claiming the same invite code
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const inviteCode = await generateUniqueArcadeRoomCode();
+    const candidateRoomId = `arc_${inviteCode.toLowerCase()}_${Date.now().toString(36)}`;
+    const built = buildPersistentArcadeRoom({
+      id: candidateRoomId,
+      inviteCode,
+      name: params.name,
+      ownerUid: uid,
+      ownerUsername: params.ownerUsername,
+      availableGames: params.availableGames,
+      visibility: params.visibility,
+      defaultMemoryCardCount: params.defaultMemoryCardCount,
+      countryCode: params.countryCode,
+      avatarId: params.avatarId,
+    });
+
+    const codeRef = doc(db, ARCADE_ROOM_CODES_COLLECTION, inviteCode);
+    const reserved = await runFirestoreTransaction(async (tx) => {
+      const existingCode = await tx.get(codeRef);
+      if (existingCode.exists()) {
+        return false;
+      }
+      const reservation: ArcadeRoomCodeReservation = {
+        inviteCode,
+        arcadeRoomId: candidateRoomId,
+        ownerUid: uid,
+        createdAt: built.room.createdAt,
+      };
+      tx.set(codeRef, reservation);
+      return true;
+    }).catch((err) => {
+      const code =
+        err && typeof err === 'object' && 'code' in err
+          ? String((err as { code?: unknown }).code ?? '')
+          : '';
+      if (code === 'permission-denied') {
+        throw new Error(
+          'Unable to create your Arcade Room due to missing permissions. Please ensure you are signed in with a registered account and try again.',
+          { cause: err }
+        );
+      }
+      throw err;
+    });
+
+    if (reserved) {
+      reservedCode = inviteCode;
+      roomId = candidateRoomId;
+      room = built.room;
+      ownerMember = built.ownerMember;
+      break;
+    }
+  }
+
+  if (!reservedCode || !room || !ownerMember) {
+    throw new Error('Could not reserve a unique arcade room code. Please try again.');
+  }
 
   const roomRef = doc(db, ARCADE_ROOMS_COLLECTION, roomId);
   const memberRef = doc(db, ARCADE_ROOMS_COLLECTION, roomId, ARCADE_MEMBERS_SUBCOLLECTION, uid);
+  const codeRef = doc(db, ARCADE_ROOM_CODES_COLLECTION, reservedCode);
 
   try {
     // Commit parent room document first so both `get()` and `getAfter()` Firestore rules
@@ -254,11 +362,13 @@ export async function createPersistentArcadeRoom(params: {
     try {
       await setDoc(memberRef, ownerMember);
     } catch (memberErr) {
-      // Roll back parent room so we never leave a partially created room
+      // Roll back parent room and code reservation so we never leave partial state
       await deleteDoc(roomRef).catch(() => {});
+      await deleteDoc(codeRef).catch(() => {});
       throw memberErr;
     }
   } catch (err) {
+    await deleteDoc(codeRef).catch(() => {});
     const code =
       err && typeof err === 'object' && 'code' in err
         ? String((err as { code?: unknown }).code ?? '')
@@ -410,18 +520,32 @@ export async function joinPersistentArcadeRoomByCode(params: {
   }
 
   const db = getFirestoreDb();
-  const q = query(
-    collection(db, ARCADE_ROOMS_COLLECTION),
-    where('inviteCode', '==', normalized),
-    limit(1)
+  let arcadeRoomId: string | null = null;
+
+  // Prefer direct lookup via atomic `arcadeRoomCodes/{inviteCode}` reservation
+  const codeSnap = await getDoc(doc(db, ARCADE_ROOM_CODES_COLLECTION, normalized)).catch(
+    () => null
   );
-  const snap = await getDocs(q);
-  if (snap.empty) {
-    throw new Error('No persistent arcade room was found with that invite code.');
+  if (codeSnap && codeSnap.exists()) {
+    const reservation = codeSnap.data() as ArcadeRoomCodeReservation;
+    if (reservation?.arcadeRoomId) {
+      arcadeRoomId = reservation.arcadeRoomId;
+    }
   }
 
-  const targetDoc = snap.docs[0];
-  const arcadeRoomId = targetDoc.id;
+  // Fallback for legacy persistent rooms created before code reservations existed
+  if (!arcadeRoomId) {
+    const q = query(
+      collection(db, ARCADE_ROOMS_COLLECTION),
+      where('inviteCode', '==', normalized),
+      limit(1)
+    );
+    const snap = await getDocs(q);
+    if (snap.empty) {
+      throw new Error('No persistent arcade room was found with that invite code.');
+    }
+    arcadeRoomId = snap.docs[0].id;
+  }
 
   return runFirestoreTransaction(async (tx) => {
     const roomRef = doc(db, ARCADE_ROOMS_COLLECTION, arcadeRoomId);
@@ -635,6 +759,7 @@ export async function deletePersistentArcadeRoom(arcadeRoomId: string): Promise<
   const db = getFirestoreDb();
 
   let activeSessionRoomCode: string | null = null;
+  let roomInviteCode: string | null = null;
   await runFirestoreTransaction(async (tx) => {
     const roomRef = doc(db, ARCADE_ROOMS_COLLECTION, arcadeRoomId);
     const snap = await tx.get(roomRef);
@@ -644,6 +769,7 @@ export async function deletePersistentArcadeRoom(arcadeRoomId: string): Promise<
       throw new Error('Only the room owner can delete this persistent arcade room.');
     }
     activeSessionRoomCode = room.activeSessionRoomCode;
+    roomInviteCode = room.inviteCode ? normalizeRoomCode(room.inviteCode) : null;
   });
 
   if (activeSessionRoomCode) {
@@ -661,6 +787,11 @@ export async function deletePersistentArcadeRoom(arcadeRoomId: string): Promise<
   sessionsSnap.forEach((docSnap) => batch.delete(docSnap.ref));
   batch.delete(doc(db, ARCADE_ROOMS_COLLECTION, arcadeRoomId));
   await batch.commit();
+
+  // Release the reserved invite code (best-effort; legacy rooms may not have a reservation doc)
+  if (roomInviteCode && isValidRoomCodeFormat(roomInviteCode)) {
+    await deleteDoc(doc(db, ARCADE_ROOM_CODES_COLLECTION, roomInviteCode)).catch(() => {});
+  }
 }
 
 /**

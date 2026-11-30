@@ -51,7 +51,10 @@ import type {
 } from '../../hooks/useMultiplayerRoom';
 import { useAudio } from '../../context/AudioContext';
 import { useAuth } from '../../context/AuthContext';
-import { subscribeToUserArcadeRooms } from '../../logic/arcadeRooms';
+import {
+  subscribeToUserArcadeRooms,
+  startArcadeRoomGameSession,
+} from '../../logic/arcadeRooms';
 import type { PersistentArcadeRoom } from '../../types/arcadeRoom';
 
 export interface MultiplayerLobbyAndWaitingRoomProps {
@@ -812,10 +815,29 @@ export const MultiplayerLobbyAndWaitingRoom: React.FC<
                     type="button"
                     onClick={() => {
                       playClick();
-                      void onCreateRoom({
-                        nickname: authProfile.username,
-                        memorySettings: memorySettingsDraft,
-                      });
+                      void (async () => {
+                        try {
+                          const { roomCode } = await startArcadeRoomGameSession({
+                            arcadeRoomId: arcRoom.id,
+                            gameType,
+                            cardCount:
+                              gameType === 'memory-match'
+                                ? memorySettingsDraft.cardCount
+                                : undefined,
+                            hostNickname: authProfile.username,
+                          });
+                          await onJoinRoom({
+                            roomCode,
+                            nickname: authProfile.username,
+                          });
+                        } catch (err) {
+                          setLocalValidationError(
+                            err instanceof Error
+                              ? err.message
+                              : 'Could not launch game session in this arcade room.'
+                          );
+                        }
+                      })();
                     }}
                     className="px-2.5 py-1.5 rounded-lg bg-[#FFC66D] text-[#171329] text-[11px] font-bold shrink-0 cursor-pointer"
                   >
