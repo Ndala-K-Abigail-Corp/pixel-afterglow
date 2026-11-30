@@ -45,17 +45,18 @@ import {
   startSnakeMultiplayerRoom,
 } from '../../logic/matchRecording';
 import {
-  advanceVisualSnakeFrame,
   getActiveSnakeSyncTransport,
   initializeSnakeRealtimeSession,
-  MAX_VISUAL_PREDICTION_TICKS,
   publishAuthoritativeSnakeState,
   shouldAcceptAuthoritativeSnakeState,
+  shouldClearPendingLocalInput,
   shouldPublishSnakeSnapshot,
   submitSnakeDirectionInput,
   subscribeToAuthoritativeSnakeState,
   subscribeToSnakeDirectionInputs,
+  type PendingLocalSnakeInput,
 } from '../../logic/snakeMultiplayerSync';
+import { isOppositeDirection } from '../../logic/snake';
 
 export interface SnakeMultiplayerViewProps {
   onBackToHome: () => void;
@@ -97,6 +98,10 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
 
   const [actionError, setActionError] = useState<string | null>(null);
   const [arena, setArena] = useState<MultiplayerSnakeArenaState | null>(null);
+  const [localPendingDirection, setLocalPendingDirection] = useState<{
+    uid: string;
+    direction: SnakeDirection;
+  } | null>(null);
   const levelBadges = usePlayerLevelBadges(arena?.playerOrder ?? room?.playerOrder ?? []);
   const [isReturningToWaiting, setIsReturningToWaiting] = useState<boolean>(false);
   const recordedSnakeSessionRef = useRef<string | null>(null);
@@ -104,16 +109,19 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
   const completionPromiseRef = useRef<Promise<void> | null>(null);
   const recordingPromiseRef = useRef<Promise<void> | null>(null);
   const authoritativeArenaRef = useRef<MultiplayerSnakeArenaState | null>(null);
-  const visualAheadStepsRef = useRef<number>(0);
-  const localPendingDirRef = useRef<{ uid: string; direction: SnakeDirection } | null>(null);
+  const arenaRef = useRef<MultiplayerSnakeArenaState | null>(null);
+  arenaRef.current = arena;
+  const localPendingDirRef = useRef<PendingLocalSnakeInput | null>(null);
   const inputSeqRef = useRef<number>(0);
   const lastAppliedInputSeqRef = useRef<Record<string, number>>({});
   const lastPublishedArenaRef = useRef<MultiplayerSnakeArenaState | null>(null);
-  const isPublishingRef = useRef<boolean>(false);
+  const lastPublishedMetaRef = useRef<{ sessionId: string; tick: number; completed: boolean } | null>(null);
+  const inFlightPublishesRef = useRef<number>(0);
   const pendingPublishRef = useRef<{
     roomCode: string;
     state: MultiplayerSnakeArenaState;
     hostUid?: string;
+    lastAppliedInputSeq: Record<string, number>;
   } | null>(null);
   const touchGestureRef = useRef<{
     start: TouchPoint;
@@ -121,34 +129,69 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
     handledInMove: boolean;
   } | null>(null);
 
-  // Coalesced host snapshot publisher: guarantees latest state (especially completion)
-  // is always written in order without piling up concurrent writes.
+  // Safe pipelined host snapshot publisher:
+  // - On RTDB WebSockets (ordered single-socket transport), allows up to 4 in-flight
+  //   writes so the host publishes smoothly at the 135ms tick cadence even over 300ms+ RTT,
+  //   while coalescing into latest-state-only if the network stalls.
+  // - On Firestore fallback, stays strictly serial (1 in-flight write) with latest-state coalescing.
+  // - Enforces monotonic (sessionId, tick, completed) ordering so older snapshots never overwrite newer ones.
   const schedulePublishState = useCallback(
     (roomCode: string, state: MultiplayerSnakeArenaState, hostUid?: string) => {
-      pendingPublishRef.current = { roomCode, state, hostUid };
-      if (isPublishingRef.current) return;
+      const prevMeta = lastPublishedMetaRef.current;
+      if (
+        prevMeta &&
+        prevMeta.sessionId === state.sessionId &&
+        (prevMeta.completed ||
+          state.tick < prevMeta.tick ||
+          (state.tick === prevMeta.tick && state.status !== 'completed'))
+      ) {
+        return;
+      }
 
-      const flush = async () => {
-        isPublishingRef.current = true;
-        try {
-          while (pendingPublishRef.current) {
-            const nextJob = pendingPublishRef.current;
-            pendingPublishRef.current = null;
-            lastPublishedArenaRef.current = nextJob.state;
-            await publishAuthoritativeSnakeState(
-              nextJob.roomCode,
-              nextJob.state,
-              nextJob.hostUid
-            ).catch(() => {
-              // Transient publish error should never crash or kick players
-            });
-          }
-        } finally {
-          isPublishingRef.current = false;
-        }
+      const ackSnapshot = { ...lastAppliedInputSeqRef.current };
+      const maxConcurrent = getActiveSnakeSyncTransport() === 'rtdb' ? 4 : 1;
+
+      const dispatch = (job: {
+        roomCode: string;
+        state: MultiplayerSnakeArenaState;
+        hostUid?: string;
+        lastAppliedInputSeq: Record<string, number>;
+      }) => {
+        lastPublishedArenaRef.current = job.state;
+        lastPublishedMetaRef.current = {
+          sessionId: job.state.sessionId,
+          tick: job.state.tick,
+          completed: job.state.status === 'completed',
+        };
+        inFlightPublishesRef.current += 1;
+
+        void publishAuthoritativeSnakeState(
+          job.roomCode,
+          job.state,
+          job.hostUid,
+          job.lastAppliedInputSeq
+        )
+          .catch(() => {
+            // Transient publish error should never crash or kick players
+          })
+          .finally(() => {
+            inFlightPublishesRef.current = Math.max(0, inFlightPublishesRef.current - 1);
+            const queued = pendingPublishRef.current;
+            if (queued && inFlightPublishesRef.current < maxConcurrent) {
+              pendingPublishRef.current = null;
+              dispatch(queued);
+            }
+          });
       };
 
-      void flush();
+      const job = { roomCode, state, hostUid, lastAppliedInputSeq: ackSnapshot };
+      if (state.status === 'completed' || inFlightPublishesRef.current < maxConcurrent) {
+        pendingPublishRef.current = null;
+        dispatch(job);
+      } else {
+        // Coalesce to latest state only (never accumulate an obsolete backlog)
+        pendingPublishRef.current = job;
+      }
     },
     []
   );
@@ -220,8 +263,10 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
     inputSeqRef.current = 0;
     lastAppliedInputSeqRef.current = {};
     lastPublishedArenaRef.current = null;
-    visualAheadStepsRef.current = 0;
+    lastPublishedMetaRef.current = null;
+    pendingPublishRef.current = null;
     localPendingDirRef.current = null;
+    setLocalPendingDirection(null);
     const freshArena = createSharedMultiplayerSnakeArenaFromRoom(activeRoom);
     authoritativeArenaRef.current = freshArena;
     setArena(freshArena);
@@ -250,18 +295,22 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
   useEffect(() => {
     if (!room) {
       authoritativeArenaRef.current = null;
-      visualAheadStepsRef.current = 0;
       localPendingDirRef.current = null;
+      setLocalPendingDirection(null);
       lastPublishedArenaRef.current = null;
+      lastPublishedMetaRef.current = null;
+      pendingPublishRef.current = null;
       setArena(null);
       return;
     }
 
     if (room.status === 'waiting') {
       authoritativeArenaRef.current = null;
-      visualAheadStepsRef.current = 0;
       localPendingDirRef.current = null;
+      setLocalPendingDirection(null);
       lastPublishedArenaRef.current = null;
+      lastPublishedMetaRef.current = null;
+      pendingPublishRef.current = null;
       completedHostSessionRef.current = null;
       setArena((prev) => (prev ? null : prev));
       return;
@@ -287,8 +336,10 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
         inputSeqRef.current = 0;
         lastAppliedInputSeqRef.current = {};
         lastPublishedArenaRef.current = null;
-        visualAheadStepsRef.current = 0;
+        lastPublishedMetaRef.current = null;
+        pendingPublishRef.current = null;
         localPendingDirRef.current = null;
+        setLocalPendingDirection(null);
         const fresh = createSharedMultiplayerSnakeArenaFromRoom(room);
         authoritativeArenaRef.current = fresh;
         return fresh;
@@ -351,8 +402,8 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
       }).catch(() => {});
       syncRoom?.(waiting);
       authoritativeArenaRef.current = null;
-      visualAheadStepsRef.current = 0;
       localPendingDirRef.current = null;
+      setLocalPendingDirection(null);
       setArena(null);
     } catch (err) {
       setActionError(getUserFriendlyMultiplayerError(err, 'rematch'));
@@ -538,8 +589,10 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
         }
         const wasCompleted = currentAuth?.status === 'completed';
         authoritativeArenaRef.current = incoming;
-        visualAheadStepsRef.current = 0;
-        localPendingDirRef.current = null;
+        if (shouldClearPendingLocalInput(localPendingDirRef.current, incoming)) {
+          localPendingDirRef.current = null;
+          setLocalPendingDirection(null);
+        }
         if (incoming.status === 'completed' && !wasCompleted) {
           playWin();
         }
@@ -553,38 +606,37 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
     return () => unsubscribe();
   }, [isHost, roomCode, roomStatus, roomRoundNumber, roomStartedAt, playWin]);
 
-  // NON-HOST ONLY: Smooth visual-only dead-reckoning between authoritative host snapshots
-  // (capped at MAX_VISUAL_PREDICTION_TICKS = 2; NEVER computes collisions or winners).
-  useEffect(() => {
-    if (isHost || !arenaSessionId || arenaStatus !== 'in_progress') return;
-    const interval = setInterval(() => {
-      const base = authoritativeArenaRef.current;
-      if (!base || base.status !== 'in_progress' || base.sessionId !== arenaSessionId) return;
-      if (visualAheadStepsRef.current >= MAX_VISUAL_PREDICTION_TICKS) return;
-      visualAheadStepsRef.current += 1;
-      setArena(
-        advanceVisualSnakeFrame(
-          base,
-          visualAheadStepsRef.current,
-          localPendingDirRef.current
-        )
-      );
-    }, MP_SNAKE_TICK_MS);
-    return () => clearInterval(interval);
-  }, [isHost, arenaSessionId, arenaStatus]);
-
   const sendDirection = useCallback(
     (dir: SnakeDirection) => {
-      if (!uid || !room || !arena || arena.status !== 'in_progress') return;
+      const currentArena = arenaRef.current;
+      if (!uid || !roomCode || !currentArena || currentArena.status !== 'in_progress') return;
       if (isHost) {
         setArena((prev) => (prev ? queueMultiplayerSnakeDirection(prev, uid, dir) : prev));
         return;
       }
-      localPendingDirRef.current = { uid, direction: dir };
+
+      const mySnakeNow = currentArena.snakes[uid];
+      if (!mySnakeNow || !mySnakeNow.alive) return;
+
       const nextSeq = ++inputSeqRef.current;
-      void submitSnakeDirectionInput(room.roomCode, {
+      const pending = localPendingDirRef.current;
+      const refDir =
+        pending && pending.sessionId === currentArena.sessionId
+          ? pending.direction
+          : mySnakeNow.direction;
+      if (dir !== refDir && !isOppositeDirection(refDir, dir)) {
+        localPendingDirRef.current = {
+          uid,
+          sessionId: currentArena.sessionId,
+          direction: dir,
+          seq: nextSeq,
+        };
+        setLocalPendingDirection({ uid, direction: dir });
+      }
+
+      void submitSnakeDirectionInput(roomCode, {
         uid,
-        sessionId: arena.sessionId,
+        sessionId: currentArena.sessionId,
         direction: dir,
         seq: nextSeq,
         updatedAt: Date.now(),
@@ -592,11 +644,11 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
         // Transient input write failure should not interrupt gameplay
       });
     },
-    [uid, room, arena, isHost]
+    [uid, roomCode, isHost]
   );
 
   useEffect(() => {
-    if (!arena || arena.status !== 'in_progress') return;
+    if (!arenaSessionId || arenaStatus !== 'in_progress') return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') {
         e.preventDefault();
@@ -614,7 +666,7 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [arena, sendDirection]);
+  }, [arenaSessionId, arenaStatus, sendDirection]);
 
   const handleBoardTouchStart = (e: React.TouchEvent) => {
     if (!arena || arena.status !== 'in_progress' || e.touches.length !== 1) {
@@ -862,7 +914,11 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
         data-testid="snake-mp-grid"
         className="relative aspect-square w-full max-w-[520px] mx-auto rounded-2xl bg-[#120E24] border-2 border-[#56E0CB]/70 p-1.5 touch-none overscroll-none select-none overflow-hidden"
       >
-        <SnakeArenaCanvas arena={arena} tickDurationMs={MP_SNAKE_TICK_MS} />
+        <SnakeArenaCanvas
+          arena={arena}
+          tickDurationMs={MP_SNAKE_TICK_MS}
+          localPendingDirection={!isHost ? localPendingDirection : null}
+        />
 
         {/* Completed Results Overlay -> Universal Return to Waiting Room */}
         {arena.status === 'completed' && (

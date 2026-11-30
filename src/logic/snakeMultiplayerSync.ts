@@ -72,8 +72,13 @@ export function getActiveSnakeSyncTransport(): SnakeSyncTransportKind {
 }
 
 /**
- * Wrap-aware linear interpolation between two grid coordinates for smooth 60 FPS canvas rendering.
- * Snaps cleanly across opposite arena edges when a snake wraps around (`|target - prev| > 1`).
+ * Wrap-aware shortest-modular-distance linear interpolation between two grid coordinates
+ * for smooth 60 FPS canvas rendering.
+ *
+ * - Ordinary single-cell or multi-cell jumps (|delta| <= gridSize / 2) glide smoothly across
+ *   all intermediate positions even when snapshots arrive after skipped ticks.
+ * - True boundary wraparounds (|delta| > gridSize / 2, e.g. 25 -> 0 or 0 -> 25 on a 26x26
+ *   arena) interpolate along the shortest toroidal edge path without streaking across the board.
  */
 export function interpolateGridCoord(
   prev: number,
@@ -82,10 +87,12 @@ export function interpolateGridCoord(
   gridSize: number
 ): number {
   const clampedAlpha = Math.max(0, Math.min(1, alpha));
-  const delta = target - prev;
-  if (Math.abs(delta) > 1) {
-    // Wrapped across opposite edge of the arena; snap cleanly without streaking across board
-    return clampedAlpha < 0.5 ? prev : target;
+  let delta = target - prev;
+  const halfGrid = gridSize / 2;
+  if (delta > halfGrid) {
+    delta -= gridSize;
+  } else if (delta < -halfGrid) {
+    delta += gridSize;
   }
   const interpolated = prev + delta * clampedAlpha;
   return ((interpolated % gridSize) + gridSize) % gridSize;
@@ -124,6 +131,8 @@ export interface SnakeDirectionInputDoc {
 
 export type PublishedSnakeArenaDoc = MultiplayerSnakeArenaState & {
   hostUid?: string;
+  /** Per-player highest input `seq` acknowledged and applied by the host for this session. */
+  lastAppliedInputSeq?: Record<string, number>;
   updatedAt: number;
 };
 
@@ -223,6 +232,9 @@ export function normalizeRtdbSnakeArenaState(raw: unknown): PublishedSnakeArenaD
       segments: normalizeGridPoints(s.segments),
       direction,
       queuedDirection: normalizeDirection(s.queuedDirection ?? direction),
+      directionQueue: Array.isArray(s.directionQueue)
+        ? s.directionQueue.map(normalizeDirection)
+        : [],
       pendingGrowth: typeof s.pendingGrowth === 'number' ? s.pendingGrowth : 0,
       score: typeof s.score === 'number' ? s.score : 0,
       applesCollected: typeof s.applesCollected === 'number' ? s.applesCollected : 0,
@@ -232,6 +244,19 @@ export function normalizeRtdbSnakeArenaState(raw: unknown): PublishedSnakeArenaD
       eliminationReason: typeof s.eliminationReason === 'string' ? s.eliminationReason : null,
       placement: typeof s.placement === 'number' ? s.placement : null,
     };
+  }
+
+  let lastAppliedInputSeq: Record<string, number> | undefined;
+  if (record.lastAppliedInputSeq && typeof record.lastAppliedInputSeq === 'object') {
+    const cleaned: Record<string, number> = {};
+    for (const [k, v] of Object.entries(record.lastAppliedInputSeq as Record<string, unknown>)) {
+      if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+        cleaned[k] = v;
+      }
+    }
+    if (Object.keys(cleaned).length > 0) {
+      lastAppliedInputSeq = cleaned;
+    }
   }
 
   return {
@@ -251,8 +276,35 @@ export function normalizeRtdbSnakeArenaState(raw: unknown): PublishedSnakeArenaD
     startedAtMs: typeof record.startedAtMs === 'number' ? record.startedAtMs : 0,
     completedAtMs: typeof record.completedAtMs === 'number' ? record.completedAtMs : null,
     ...(typeof record.hostUid === 'string' ? { hostUid: record.hostUid } : {}),
+    ...(lastAppliedInputSeq ? { lastAppliedInputSeq } : {}),
     updatedAt: typeof record.updatedAt === 'number' ? record.updatedAt : Date.now(),
   };
+}
+
+export interface PendingLocalSnakeInput {
+  uid: string;
+  sessionId: string;
+  direction: SnakeDirection;
+  seq: number;
+}
+
+/**
+ * Determines whether a joined player should clear their locally pending directional
+ * input upon receiving an authoritative host snapshot.
+ *
+ * Prevents older in-flight snapshots (published before the host processed the player's
+ * input) from prematurely wiping local directional feedback.
+ */
+export function shouldClearPendingLocalInput(
+  pending: PendingLocalSnakeInput | null,
+  incoming: PublishedSnakeArenaDoc
+): boolean {
+  if (!pending) return true;
+  if (incoming.sessionId !== pending.sessionId) return true;
+  if (incoming.status !== 'in_progress') return true;
+  if (!incoming.snakes[pending.uid]?.alive) return true;
+  const ackSeq = incoming.lastAppliedInputSeq?.[pending.uid] ?? 0;
+  return ackSeq >= pending.seq;
 }
 
 /**
@@ -432,15 +484,20 @@ export async function initializeSnakeRealtimeSession(params: {
 export async function publishAuthoritativeSnakeState(
   roomCode: string,
   state: MultiplayerSnakeArenaState,
-  hostUid?: string
+  hostUid?: string,
+  lastAppliedInputSeq?: Record<string, number>
 ): Promise<void> {
   if (!isFirebaseConfigured()) return;
   const normalized = normalizeRoomCode(roomCode);
   if (!normalized) return;
 
+  const hasAckMap =
+    Boolean(lastAppliedInputSeq) && Object.keys(lastAppliedInputSeq ?? {}).length > 0;
+
   const payload: PublishedSnakeArenaDoc = {
     ...state,
     ...(hostUid ? { hostUid } : {}),
+    ...(hasAckMap ? { lastAppliedInputSeq } : {}),
     updatedAt: Date.now(),
   };
 

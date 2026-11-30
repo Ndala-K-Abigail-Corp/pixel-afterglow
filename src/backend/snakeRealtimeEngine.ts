@@ -46,6 +46,7 @@ export const MP_SNAKE_APPLE_COUNT = 4;
 export const MP_SNAKE_APPLE_POINTS = 10;
 export const MP_SNAKE_EAT_SNAKE_POINTS = 25;
 export const MP_SNAKE_EAT_SNAKE_GROWTH = 2;
+export const MAX_SNAKE_TURN_QUEUE_LENGTH = 2;
 
 /**
  * Ten visually distinguishable multiplayer snake colours (Section 7):
@@ -71,6 +72,8 @@ export interface MultiplayerSnakePlayer {
   segments: GridPoint[]; // Index 0 = head
   direction: SnakeDirection;
   queuedDirection: SnakeDirection;
+  /** Up to 2 validated pending directional turns processed FIFO on consecutive ticks. */
+  directionQueue?: SnakeDirection[];
   pendingGrowth: number;
   score: number;
   applesCollected: number;
@@ -178,6 +181,7 @@ export function createMultiplayerSnakeArena(params: {
       segments,
       direction: preset.dir,
       queuedDirection: preset.dir,
+      directionQueue: [],
       pendingGrowth: 0,
       score: 0,
       applesCollected: 0,
@@ -279,8 +283,11 @@ export function createSharedMultiplayerSnakeArenaFromRoom(
 }
 
 /**
- * Validates and queues a single player's direction input.
- * Prevents controlling another player's snake or reversing 180 degrees.
+ * Validates and queues a single player's direction input into a bounded 2-turn FIFO queue.
+ * - Prevents controlling another player's snake or queuing after elimination/completion.
+ * - Validates each new turn against the last queued turn (or current direction if empty)
+ *   so valid rapid corners (e.g. Up -> Right) succeed on consecutive ticks while illegal
+ *   180-degree reversals (e.g. Up -> Down) and duplicates are rejected deterministically.
  */
 export function queueMultiplayerSnakeDirection(
   state: MultiplayerSnakeArenaState,
@@ -290,7 +297,25 @@ export function queueMultiplayerSnakeDirection(
   if (state.status !== 'in_progress') return state;
   const snake = state.snakes[actorUid];
   if (!snake || !snake.alive) return state;
-  if (isOppositeDirection(snake.direction, nextDirection)) return state;
+
+  const existingQueue: SnakeDirection[] = Array.isArray(snake.directionQueue)
+    ? [...snake.directionQueue]
+    : snake.queuedDirection !== snake.direction
+      ? [snake.queuedDirection]
+      : [];
+
+  if (existingQueue.length >= MAX_SNAKE_TURN_QUEUE_LENGTH) {
+    return state;
+  }
+
+  const referenceDirection =
+    existingQueue.length > 0 ? existingQueue[existingQueue.length - 1] : snake.direction;
+
+  if (nextDirection === referenceDirection || isOppositeDirection(referenceDirection, nextDirection)) {
+    return state;
+  }
+
+  existingQueue.push(nextDirection);
 
   return {
     ...state,
@@ -298,7 +323,8 @@ export function queueMultiplayerSnakeDirection(
       ...state.snakes,
       [actorUid]: {
         ...snake,
-        queuedDirection: nextDirection,
+        queuedDirection: existingQueue[0] ?? snake.direction,
+        directionQueue: existingQueue,
       },
     },
   };
@@ -322,6 +348,9 @@ export function stepMultiplayerSnakeTick(
     nextSnakes[uid] = {
       ...state.snakes[uid],
       segments: [...state.snakes[uid].segments],
+      directionQueue: Array.isArray(state.snakes[uid].directionQueue)
+        ? [...state.snakes[uid].directionQueue]
+        : [],
     };
   }
 
@@ -335,7 +364,20 @@ export function stepMultiplayerSnakeTick(
   const proposedHeads = new Map<string, GridPoint>();
   for (const uid of aliveUids) {
     const s = nextSnakes[uid];
-    s.direction = s.queuedDirection;
+    if (s.directionQueue && s.directionQueue.length > 0) {
+      const [nextDir, ...rest] = s.directionQueue;
+      if (!isOppositeDirection(s.direction, nextDir)) {
+        s.direction = nextDir;
+      }
+      s.directionQueue = rest;
+      s.queuedDirection = rest[0] ?? s.direction;
+    } else {
+      if (!isOppositeDirection(s.direction, s.queuedDirection)) {
+        s.direction = s.queuedDirection;
+      }
+      s.directionQueue = [];
+      s.queuedDirection = s.direction;
+    }
     const rawNext = movePoint(s.segments[0], s.direction);
     const wrappedHead: GridPoint = {
       x: ((rawNext.x % state.gridSize) + state.gridSize) % state.gridSize,
@@ -482,6 +524,8 @@ export function stepMultiplayerSnakeTick(
     nextSnakes[uid].eliminatedAtTick = nextTick;
     nextSnakes[uid].eliminationReason = reason;
     nextSnakes[uid].placement = eliminatedPlacement;
+    nextSnakes[uid].directionQueue = [];
+    nextSnakes[uid].queuedDirection = nextSnakes[uid].direction;
   }
 
   // 8. Respawn eaten apples on unoccupied cells
@@ -520,6 +564,13 @@ export function stepMultiplayerSnakeTick(
     winnerUids.forEach((u) => {
       nextSnakes[u].placement = 1;
     });
+  }
+
+  if (status === 'completed') {
+    for (const uid of state.playerOrder) {
+      nextSnakes[uid].directionQueue = [];
+      nextSnakes[uid].queuedDirection = nextSnakes[uid].direction;
+    }
   }
 
   return {

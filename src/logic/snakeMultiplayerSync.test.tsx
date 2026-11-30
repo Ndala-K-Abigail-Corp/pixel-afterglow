@@ -30,7 +30,9 @@ import {
   getActiveSnakeSyncTransport,
   interpolateGridCoord,
   MAX_VISUAL_PREDICTION_TICKS,
+  normalizeRtdbSnakeArenaState,
   shouldAcceptAuthoritativeSnakeState,
+  shouldClearPendingLocalInput,
   shouldPublishSnakeSnapshot,
   type PublishedSnakeArenaDoc,
   type SnakeDirectionInputDoc,
@@ -295,14 +297,112 @@ describe('Multiplayer Snake — Host-Authoritative Sync, Non-Host Inputs & Winne
     expect(shouldAcceptIncomingRoomState(waitingRound2, completedRoom)).toBe(false);
   });
 
-  it('interpolates adjacent cells smoothly at 60 FPS and snaps cleanly across wraparound edges', () => {
+  it('interpolates single-cell, multi-cell, and shortest-modular-distance wraparound smoothly at 60 FPS', () => {
+    // Ordinary 1-cell movement
     expect(interpolateGridCoord(4, 5, 0.5, 26)).toBeCloseTo(4.5, 5);
     expect(interpolateGridCoord(10, 9, 0.25, 26)).toBeCloseTo(9.75, 5);
-    // Edge wraparound (25 -> 0): snaps cleanly instead of streaking across cells 24..1
-    expect(interpolateGridCoord(25, 0, 0.2, 26)).toBe(25);
-    expect(interpolateGridCoord(25, 0, 0.8, 26)).toBe(0);
+    // Ordinary multi-cell movement across skipped ticks (must glide, NOT hard-snap!)
+    expect(interpolateGridCoord(4, 6, 0.5, 26)).toBeCloseTo(5.0, 5);
+    expect(interpolateGridCoord(10, 7, 0.5, 26)).toBeCloseTo(8.5, 5);
+    // Forward edge wraparound (25 -> 0): shortest modular delta is +1 (never streaks across 24..1)
+    expect(interpolateGridCoord(25, 0, 0.2, 26)).toBeCloseTo(25.2, 5);
+    expect(interpolateGridCoord(25, 0, 0.8, 26)).toBeCloseTo(25.8, 5);
+    expect(interpolateGridCoord(25, 0, 1.0, 26)).toBeCloseTo(0, 5);
+    // Backward edge wraparound (0 -> 25): shortest modular delta is -1
+    expect(interpolateGridCoord(0, 25, 0.5, 26)).toBeCloseTo(25.5, 5);
+    // Multi-cell forward wraparound (25 -> 1): shortest modular delta is +2
+    expect(interpolateGridCoord(25, 1, 0.5, 26)).toBeCloseTo(0, 5);
     // Transport resolves cleanly in offline test environment
     expect(getActiveSnakeSyncTransport()).toBe('offline');
+  });
+
+  it('supports a validated 2-turn FIFO input queue for rapid corners while rejecting illegal reversals, duplicates, and overflow', () => {
+    const room = buildInProgressSnakeRoom(1710000000000);
+    // guest-2 spawns at (21,21) heading 'left'
+    let state = createSharedMultiplayerSnakeArenaFromRoom(room);
+    expect(state.snakes['guest-2'].direction).toBe('left');
+
+    // Valid rapid corner: Up -> Right queued before a single tick fires
+    state = queueMultiplayerSnakeDirection(state, 'guest-2', 'up');
+    state = queueMultiplayerSnakeDirection(state, 'guest-2', 'right');
+    expect(state.snakes['guest-2'].directionQueue).toEqual(['up', 'right']);
+
+    // Queue capacity capped at 2: 3rd turn ('down') is deterministically ignored until a tick consumes one
+    const overflowed = queueMultiplayerSnakeDirection(state, 'guest-2', 'down');
+    expect(overflowed.snakes['guest-2'].directionQueue).toEqual(['up', 'right']);
+
+    // Tick 1 consumes 'up', Tick 2 consumes 'right' on consecutive ticks
+    const tick1 = stepMultiplayerSnakeTick(state);
+    expect(tick1.snakes['guest-2'].direction).toBe('up');
+    expect(tick1.snakes['guest-2'].directionQueue).toEqual(['right']);
+
+    const tick2 = stepMultiplayerSnakeTick(tick1);
+    expect(tick2.snakes['guest-2'].direction).toBe('right');
+    expect(tick2.snakes['guest-2'].directionQueue).toEqual([]);
+
+    // Illegal 180-degree reversal sequence: Up -> Down rejected against 1st queued turn
+    let illegal = createSharedMultiplayerSnakeArenaFromRoom(room);
+    illegal = queueMultiplayerSnakeDirection(illegal, 'guest-2', 'up');
+    illegal = queueMultiplayerSnakeDirection(illegal, 'guest-2', 'down');
+    expect(illegal.snakes['guest-2'].directionQueue).toEqual(['up']);
+
+    // Duplicate consecutive input rejected
+    illegal = queueMultiplayerSnakeDirection(illegal, 'guest-2', 'up');
+    expect(illegal.snakes['guest-2'].directionQueue).toEqual(['up']);
+
+    // Direct 180-degree reversal from current direction ('left' -> 'right') rejected
+    let directReverse = createSharedMultiplayerSnakeArenaFromRoom(room);
+    directReverse = queueMultiplayerSnakeDirection(directReverse, 'guest-2', 'right');
+    expect(directReverse.snakes['guest-2'].directionQueue).toEqual([]);
+  });
+
+  it('reconciles pending local input strictly via host lastAppliedInputSeq acknowledgement and session/alive guards', () => {
+    const room = buildInProgressSnakeRoom(1710000000000);
+    const arena = createSharedMultiplayerSnakeArenaFromRoom(room);
+    const pending = {
+      uid: 'guest-2',
+      sessionId: arena.sessionId,
+      direction: 'up' as const,
+      seq: 4,
+    };
+
+    // Older in-flight snapshot (ackSeq = 3 < 4) MUST NOT clear pending local input
+    const unackedDoc: PublishedSnakeArenaDoc = {
+      ...arena,
+      tick: 5,
+      lastAppliedInputSeq: { 'guest-2': 3 },
+      updatedAt: Date.now(),
+    };
+    expect(shouldClearPendingLocalInput(pending, unackedDoc)).toBe(false);
+
+    // Snapshot acknowledging seq 4 CLEARS pending local input
+    const ackedDoc: PublishedSnakeArenaDoc = {
+      ...unackedDoc,
+      tick: 6,
+      lastAppliedInputSeq: { 'guest-2': 4 },
+    };
+    expect(shouldClearPendingLocalInput(pending, ackedDoc)).toBe(true);
+
+    // Session change, completion, or player elimination CLEARS pending local input
+    expect(
+      shouldClearPendingLocalInput(pending, { ...unackedDoc, sessionId: 'new_session_r2' })
+    ).toBe(true);
+    expect(
+      shouldClearPendingLocalInput(pending, { ...unackedDoc, status: 'completed' })
+    ).toBe(true);
+    expect(
+      shouldClearPendingLocalInput(pending, {
+        ...unackedDoc,
+        snakes: {
+          ...unackedDoc.snakes,
+          'guest-2': { ...unackedDoc.snakes['guest-2'], alive: false },
+        },
+      })
+    ).toBe(true);
+
+    // RTDB normalizer preserves lastAppliedInputSeq
+    const normalized = normalizeRtdbSnakeArenaState(ackedDoc);
+    expect(normalized?.lastAppliedInputSeq).toEqual({ 'guest-2': 4 });
   });
 
   it('enforces game-specific player limits independently (TTT 2P, Memory Match 2-8P, Snake 2-10P) without universal override', () => {

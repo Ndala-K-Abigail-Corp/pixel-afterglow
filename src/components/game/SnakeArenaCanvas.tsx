@@ -14,6 +14,8 @@ import type { SnakeDirection } from '../../logic/snake';
 export interface SnakeArenaCanvasProps {
   arena: MultiplayerSnakeArenaState;
   tickDurationMs?: number;
+  /** Unacknowledged local directional input for immediate head-rotation visual feedback. */
+  localPendingDirection?: { uid: string; direction: SnakeDirection } | null;
 }
 
 /**
@@ -23,34 +25,72 @@ export interface SnakeArenaCanvasProps {
  * - Decouples visual rendering (~60 FPS) from simulation ticks (135ms) and network updates.
  * - Eliminates per-tick reconciliation of 676 React DOM nodes.
  * - Smoothly interpolates snake head & body segments between consecutive snapshots
- *   with wrap-aware edge handling so both host and joined clients experience smooth motion.
+ *   using shortest-modular-distance wraparound and adaptive snapshot timing, without
+ *   backward sliding or unnecessary interpolation resets.
  */
 export const SnakeArenaCanvas: React.FC<SnakeArenaCanvasProps> = ({
   arena,
   tickDurationMs = MP_SNAKE_TICK_MS,
+  localPendingDirection = null,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const pendingDirRef = useRef<{ uid: string; direction: SnakeDirection } | null>(
+    localPendingDirection
+  );
+  pendingDirRef.current = localPendingDirection;
+
   const transitionRef = useRef<{
     prev: MultiplayerSnakeArenaState;
     target: MultiplayerSnakeArenaState;
     startedAtMs: number;
+    durationMs: number;
   }>({
     prev: arena,
     target: arena,
     startedAtMs: typeof performance !== 'undefined' ? performance.now() : Date.now(),
+    durationMs: tickDurationMs,
   });
 
-  // Update interpolation targets without restarting the rAF loop
+  // Update interpolation targets without restarting the rAF loop or resetting on duplicate ticks
   useEffect(() => {
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    const currentTarget = transitionRef.current.target;
-    const isSameSession = currentTarget.sessionId === arena.sessionId;
+    const current = transitionRef.current;
+    const isSameSession = current.target.sessionId === arena.sessionId;
+
+    if (!isSameSession) {
+      transitionRef.current = {
+        prev: arena,
+        target: arena,
+        startedAtMs: now,
+        durationMs: tickDurationMs,
+      };
+      return;
+    }
+
+    // Ignore duplicate or older ticks to avoid unnecessary interpolation resets or backward sliding
+    if (arena.tick < current.target.tick) {
+      return;
+    }
+    if (arena.tick === current.target.tick && arena.status === current.target.status) {
+      return;
+    }
+
+    const tickDelta = Math.max(1, arena.tick - current.target.tick);
+    const observedDt = now - current.startedAtMs;
+    const expectedDt = tickDelta * tickDurationMs;
+    // Blend observed snapshot cadence with tick delta so delayed packets glide smoothly
+    const adaptiveDuration =
+      observedDt >= tickDurationMs * 0.5 && observedDt <= 500
+        ? Math.max(tickDurationMs, Math.min(450, Math.round(observedDt * 0.65 + expectedDt * 0.35)))
+        : Math.max(tickDurationMs, Math.min(450, expectedDt));
+
     transitionRef.current = {
-      prev: isSameSession ? currentTarget : arena,
+      prev: current.target,
       target: arena,
       startedAtMs: now,
+      durationMs: adaptiveDuration,
     };
-  }, [arena]);
+  }, [arena, tickDurationMs]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -126,11 +166,11 @@ export const SnakeArenaCanvas: React.FC<SnakeArenaCanvasProps> = ({
         canvas.height = targetPixelSize;
       }
 
-      const { prev, target, startedAtMs } = transitionRef.current;
+      const { prev, target, startedAtMs, durationMs } = transitionRef.current;
       const gridSize = target.gridSize || 26;
       const alpha =
         target.status === 'in_progress'
-          ? Math.max(0, Math.min(1, (nowMs - startedAtMs) / Math.max(50, tickDurationMs)))
+          ? Math.max(0, Math.min(1, (nowMs - startedAtMs) / Math.max(50, durationMs)))
           : 1;
 
       const size = canvas.width;
@@ -220,13 +260,17 @@ export const SnakeArenaCanvas: React.FC<SnakeArenaCanvasProps> = ({
           target.tick > 0 &&
           (target.tick + playerIndex * 3) % 10 === 0;
 
+        const pendingDir = pendingDirRef.current;
+        const headDirection =
+          pendingDir && pendingDir.uid === pUid ? pendingDir.direction : nextSnake.direction;
+
         drawSnakeHead(
           ctx,
           (hx + 0.5) * cell,
           (hy + 0.5) * cell,
           cell,
           nextSnake.color,
-          nextSnake.direction,
+          headDirection,
           showTongue
         );
       });
