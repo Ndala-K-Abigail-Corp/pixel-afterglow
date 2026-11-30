@@ -39,7 +39,8 @@ export type AppView =
   | 'arcade-rooms'
   | 'game-tic-tac-toe'
   | 'game-memory-match'
-  | 'game-snake';
+  | 'game-snake'
+  | 'game-word-guessing';
 
 interface NavbarProps {
   currentView: AppView;

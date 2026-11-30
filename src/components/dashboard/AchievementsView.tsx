@@ -26,6 +26,7 @@ const CATEGORY_TABS: Array<{ id: 'all' | AchievementCategory; label: string }> =
   { id: 'memory-match', label: 'Memory Match' },
   { id: 'tic-tac-toe', label: 'Tic-Tac-Toe' },
   { id: 'snake', label: 'Snake' },
+  { id: 'word-guessing', label: 'Word Guessing' },
 ];
 
 export const AchievementsView: React.FC<AchievementsViewProps> = ({ achievements }) => {

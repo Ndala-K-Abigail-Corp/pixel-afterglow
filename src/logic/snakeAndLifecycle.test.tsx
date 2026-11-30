@@ -460,13 +460,13 @@ describe('Dashboard Refinement, Homepage Leaderboard, Universal Waiting Room & S
       expect(stepped.snakes.p1.segments[0]).toEqual(wc.expected);
     }
 
-    // 6. Hero derives 3 GAMES dynamically from GAMES_CATALOG
+    // 6. Hero derives playable GAMES count dynamically from GAMES_CATALOG (4 playable games)
     const heroRender = render(
       <AudioProvider>
         <Hero onLetsPlay={() => {}} />
       </AudioProvider>
     );
-    expect(screen.getByTestId('hero-playable-games-count').textContent).toBe('3 GAMES');
+    expect(screen.getByTestId('hero-playable-games-count').textContent).toBe('4 GAMES');
     heroRender.unmount();
 
     // 7. What's New renders releases and acknowledges latest release

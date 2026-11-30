@@ -4,7 +4,7 @@ import { VitePWA } from 'vite-plugin-pwa';
 import path from 'path';
 import { defineConfig, type Plugin } from 'vite';
 
-const APP_VERSION = 'v2.2';
+const APP_VERSION = 'v2.3';
 
 function createBuildMetadata() {
   const builtAt = new Date().toISOString();
@@ -48,10 +48,15 @@ export default defineConfig(({ command }) => {
       tailwindcss(),
       emitVersionManifestPlugin(buildMeta),
       VitePWA({
-        // Controlled activation: wait until the player or a safe transition activates
-        // the new service worker so active multiplayer sessions never lose chunks mid-game.
+        // Custom Workbox service worker (src/sw.ts) with:
+        // - clientsClaim() for reliable controllerchange in installed PWAs
+        // - Controlled SKIP_WAITING activation for managed clients (multiplayer-safe)
+        // - Automatic legacy-PWA unsticking via handshake when upgrading old shells
+        // - NetworkFirst HTML navigation with precached offline fallback
+        strategies: 'injectManifest',
+        srcDir: 'src',
+        filename: 'sw.ts',
         registerType: 'prompt',
-        // Registered explicitly in src/logic/pwaUpdateManager.ts via virtual:pwa-register
         injectRegister: false,
         includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'icon.svg'],
         manifest: {
@@ -85,46 +90,9 @@ export default defineConfig(({ command }) => {
             },
           ],
         },
-        workbox: {
+        injectManifest: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           globIgnores: ['**/version.json'],
-          cleanupOutdatedCaches: true,
-          navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api\//, /^\/version\.json$/],
-          runtimeCaching: [
-            {
-              urlPattern: ({ url }) => url.pathname === '/version.json',
-              handler: 'NetworkOnly',
-            },
-            {
-              urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'google-fonts-cache',
-                expiration: {
-                  maxEntries: 10,
-                  maxAgeSeconds: 60 * 60 * 24 * 365, // 1 year
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
-              urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'gstatic-fonts-cache',
-                expiration: {
-                  maxEntries: 10,
-                  maxAgeSeconds: 60 * 60 * 24 * 365, // 1 year
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-          ],
         },
         devOptions: {
           enabled: false,

@@ -32,7 +32,7 @@ import { formatUserError } from '../../utils/userErrorFormatter';
 
 export interface FeedbackFormViewProps {
   initialArea?: FeedbackAffectedArea;
-  initialGameType?: 'memory-match' | 'tic-tac-toe' | 'snake' | null;
+  initialGameType?: 'memory-match' | 'tic-tac-toe' | 'snake' | 'word-guessing' | null;
   currentRoute?: string;
   onBack?: () => void;
   onViewMyReports?: () => void;

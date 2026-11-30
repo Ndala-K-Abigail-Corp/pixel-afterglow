@@ -38,6 +38,9 @@ const MemoryMatchGame = lazy(() =>
 const SnakeGame = lazy(() =>
   import('./components/game/SnakeGame').then((m) => ({ default: m.SnakeGame }))
 );
+const WordGuessingGame = lazy(() =>
+  import('./components/game/WordGuessingGame').then((m) => ({ default: m.WordGuessingGame }))
+);
 const ArcadeRoomsView = lazy(() =>
   import('./components/arcade/ArcadeRoomsView').then((m) => ({ default: m.ArcadeRoomsView }))
 );
@@ -131,7 +134,7 @@ function AppShell() {
   const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(false);
   const [feedbackContext, setFeedbackContext] = useState<{
     area: FeedbackAffectedArea;
-    gameType?: 'memory-match' | 'tic-tac-toe' | 'snake' | null;
+    gameType?: 'memory-match' | 'tic-tac-toe' | 'snake' | 'word-guessing' | null;
   }>({ area: 'other', gameType: null });
   const [hasUnreadWhatsNew, setHasUnreadWhatsNew] = useState<boolean>(() =>
     hasUnreadRelease(profile?.uid ?? null)
@@ -205,6 +208,8 @@ function AppShell() {
       setCurrentView('game-memory-match');
     } else if (gameId === 'snake') {
       setCurrentView('game-snake');
+    } else if (gameId === 'word-guessing') {
+      setCurrentView('game-word-guessing');
     }
   };
 
@@ -240,7 +245,7 @@ function AppShell() {
 
   const handleOpenFeedback = (
     area: FeedbackAffectedArea = 'other',
-    gameType: 'memory-match' | 'tic-tac-toe' | 'snake' | null = null
+    gameType: 'memory-match' | 'tic-tac-toe' | 'snake' | 'word-guessing' | null = null
   ) => {
     setFeedbackContext({ area, gameType });
     if (isSignedInAccount && profile) {
@@ -310,6 +315,7 @@ function AppShell() {
     currentView === 'game-tic-tac-toe' ||
     currentView === 'game-memory-match' ||
     currentView === 'game-snake' ||
+    currentView === 'game-word-guessing' ||
     currentView === 'arcade-rooms' ||
     (isAuthenticatedDashboardView && dashboardSection === 'my-rooms');
 
@@ -642,6 +648,23 @@ function AppShell() {
                 </div>
               </>
             )}
+
+            {currentView === 'game-word-guessing' && (
+              <>
+                <WordGuessingGame onBackToHome={handleNavigateBackFromGame} />
+                <div className="max-w-3xl mx-auto px-4 pt-1 pb-3 text-center">
+                  <button
+                    type="button"
+                    onClick={() => handleOpenFeedback('word-guessing', 'word-guessing')}
+                    data-testid="game-screen-feedback-btn"
+                    className="inline-flex items-center gap-1.5 text-[11px] text-[#FFF0D7]/50 hover:text-[#56E0CB] transition-colors cursor-pointer"
+                  >
+                    <MessageSquarePlus className="w-3.5 h-3.5" />
+                    <span>Report an issue or send feedback for Word Guessing</span>
+                  </button>
+                </div>
+              </>
+            )}
               </Suspense>
             </ChunkErrorBoundary>
           </main>
@@ -652,7 +675,13 @@ function AppShell() {
       )}
 
       {/* Accessible About Modal */}
-      <AboutModal isOpen={isAboutOpen} onClose={() => setIsAboutOpen(false)} />
+      <AboutModal
+        isOpen={isAboutOpen}
+        onClose={() => setIsAboutOpen(false)}
+        pwaDiagnostics={pwaUpdates.diagnostics}
+        updateBannerVisible={pwaUpdates.updateAvailable && !pwaUpdates.dismissed}
+        onCheckForUpdates={() => void pwaUpdates.checkForUpdates(true)}
+      />
 
       {/* Authentication & Player Profile Modal */}
       <AuthProfileModal

@@ -6,6 +6,7 @@
 import type { ProfileAvatarId } from './profile';
 
 export type PlatformGameId = 'memory-match' | 'tic-tac-toe' | 'snake';
+export type SinglePlayerGameId = PlatformGameId | 'word-guessing';
 export type PlayablePlatformGameId = 'memory-match' | 'tic-tac-toe';
 export type GameModeCategory = 'multiplayer' | 'single-player';
 export type MatchOutcome = 'win' | 'loss' | 'draw';
@@ -16,7 +17,7 @@ export type MatchOutcome = 'win' | 'loss' | 'draw';
  */
 export interface GameResultRecord {
   resultId: string;
-  gameId: PlatformGameId;
+  gameId: SinglePlayerGameId;
   sessionId: string;
   playerUid: string;
   completedAt: number; // UTC epoch ms
@@ -89,11 +90,21 @@ export interface SinglePlayerSnakeRecords {
   lastPlayedAt: number | null;
 }
 
+export interface SinglePlayerWordGuessingRecords {
+  gamesPlayed: number;
+  wins: number;
+  losses: number;
+  bestAttempts: number | null;
+  difficultiesCompleted: string[];
+  lastPlayedAt: number | null;
+}
+
 export interface PrivateSinglePlayerRecords {
   uid: string;
   memoryMatch: SinglePlayerMemoryRecords;
   ticTacToe: SinglePlayerTicTacToeRecords;
   snake: SinglePlayerSnakeRecords;
+  wordGuessing?: SinglePlayerWordGuessingRecords;
   updatedAt: number;
 }
 
@@ -145,7 +156,12 @@ export interface PlayerProgressionDoc {
 /**
  * Achievements (`users/{uid}/achievements/{achievementId}`).
  */
-export type AchievementCategory = 'platform' | 'memory-match' | 'tic-tac-toe' | 'snake';
+export type AchievementCategory =
+  | 'platform'
+  | 'memory-match'
+  | 'tic-tac-toe'
+  | 'snake'
+  | 'word-guessing';
 
 export type AchievementArtworkId =
   | 'welcome-cabinet'
@@ -166,7 +182,10 @@ export type AchievementArtworkId =
   | 'snake-apple'
   | 'snake-coil'
   | 'snake-hourglass'
-  | 'snake-trophy';
+  | 'snake-trophy'
+  | 'word-grid'
+  | 'word-spark'
+  | 'word-crown';
 
 export interface AchievementDefinition {
   id: string;

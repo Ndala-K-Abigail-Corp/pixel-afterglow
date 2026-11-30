@@ -353,6 +353,74 @@ export const ACHIEVEMENT_CATALOG: readonly AchievementDefinition[] = [
     target: 3,
     active: true,
   },
+
+  // Word Guessing Achievements (Single-Player)
+  {
+    id: 'wg-first-word',
+    name: 'First Word',
+    description: 'Solve your first Word Guessing puzzle.',
+    category: 'word-guessing',
+    artworkId: 'word-grid',
+    accentColor: '#56E0CB',
+    xpReward: 40,
+    target: 1,
+    active: true,
+  },
+  {
+    id: 'wg-rookie-graduate',
+    name: 'Rookie Graduate',
+    description: 'Complete a Rookie (4-letter) Word Guessing puzzle.',
+    category: 'word-guessing',
+    artworkId: 'word-spark',
+    accentColor: '#56E0CB',
+    xpReward: 50,
+    target: 1,
+    active: true,
+  },
+  {
+    id: 'wg-arcade-solver',
+    name: 'Arcade Solver',
+    description: 'Complete an Arcade (5-letter) Word Guessing puzzle.',
+    category: 'word-guessing',
+    artworkId: 'word-grid',
+    accentColor: '#FFC66D',
+    xpReward: 75,
+    target: 1,
+    active: true,
+  },
+  {
+    id: 'wg-mastermind',
+    name: 'Mastermind',
+    description: 'Complete a Master (6-letter) Word Guessing puzzle.',
+    category: 'word-guessing',
+    artworkId: 'word-crown',
+    accentColor: '#FF776E',
+    xpReward: 120,
+    target: 1,
+    active: true,
+  },
+  {
+    id: 'wg-sharp-mind',
+    name: 'Sharp Mind',
+    description: 'Solve a Word Guessing puzzle in 3 attempts or fewer.',
+    category: 'word-guessing',
+    artworkId: 'word-spark',
+    accentColor: '#FFC66D',
+    xpReward: 100,
+    target: 1,
+    active: true,
+  },
+  {
+    id: 'wg-perfect-guess',
+    name: 'Perfect Guess',
+    description: 'Solve a Word Guessing puzzle in 2 attempts or fewer.',
+    category: 'word-guessing',
+    artworkId: 'word-crown',
+    accentColor: '#56E0CB',
+    xpReward: 150,
+    target: 1,
+    active: true,
+  },
 ] as const;
 
 export function getActiveAchievements(): AchievementDefinition[] {
@@ -441,6 +509,11 @@ export function evaluatePlayerAchievements(
       (h.opponentUids?.length ?? 0) >= 2
   );
 
+  const wgSp = ctx.privateRecords.wordGuessing;
+  const wgWins = wgSp?.wins ?? 0;
+  const wgDiffs = wgSp?.difficultiesCompleted ?? [];
+  const wgBestAttempts = wgSp?.bestAttempts ?? null;
+
   const progressById: Record<string, number> = {
     'welcome-to-the-arcade': ctx.hasCompletedProfile ? 1 : 0,
     'room-host': Math.max(ctx.persistentRoomsCreated, ctx.progression.persistentRoomsCreated),
@@ -472,6 +545,13 @@ export function evaluatePlayerAchievements(
     'snake-last-standing': wonThreePlusSnakeMp ? 1 : 0,
     'snake-competitive-spirit': snakeMp.gamesPlayed,
     'snake-winning-streak': snakeMp.bestWinStreak,
+    // Word Guessing Single-Player
+    'wg-first-word': wgWins > 0 ? 1 : 0,
+    'wg-rookie-graduate': wgDiffs.includes('rookie') ? 1 : 0,
+    'wg-arcade-solver': wgDiffs.includes('arcade') ? 1 : 0,
+    'wg-mastermind': wgDiffs.includes('master') ? 1 : 0,
+    'wg-sharp-mind': wgBestAttempts !== null && wgBestAttempts <= 3 ? 1 : 0,
+    'wg-perfect-guess': wgBestAttempts !== null && wgBestAttempts <= 2 ? 1 : 0,
   };
 
   return getActiveAchievements().map((definition) => {

@@ -39,10 +39,10 @@ export const GAMES_CATALOG: GameMetadata[] = [
   {
     id: 'word-guessing',
     title: 'Word Guessing',
-    tagline: 'Crack the mystery 5-letter cartridge code',
-    description: 'Deduce the secret keyword one attempt at a time with instant color-coded clues inspired by retro microcomputer terminals.',
-    status: 'coming-soon',
-    badge: 'Coming Soon',
+    tagline: 'Crack the mystery word across Rookie (4L), Arcade (5L) & Master (6L)',
+    description: 'Crack the mystery word one attempt at a time. Use colour-coded clues to uncover the secret word, with a retro-inspired puzzle experience.',
+    status: 'playable',
+    badge: 'Play Now',
     accentColor: '#56E0CB', // Electric Teal
     category: 'Word Puzzle',
   },

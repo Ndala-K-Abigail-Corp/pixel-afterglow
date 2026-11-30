@@ -30,7 +30,7 @@ import type {
 
 export const FEEDBACK_REPORTS_COLLECTION = 'feedbackReports';
 export const FEEDBACK_ACTIVITY_SUBCOLLECTION = 'activity';
-export const APP_VERSION = '2.2.0';
+export const APP_VERSION = '2.3.0';
 
 export const FEEDBACK_LIMITS = {
   titleMin: 5,
@@ -77,6 +77,7 @@ export const FeedbackSubmissionInputSchema = z.object({
       'memory-match',
       'tic-tac-toe',
       'snake',
+      'word-guessing',
       'multiplayer',
       'chat-and-reactions',
       'achievements',
@@ -190,14 +191,16 @@ export function buildFeedbackReport(params: {
     ? generateAnonymousReporterLabel(parsed.anonymousNickname, params.randomFn)
     : (params.authenticatedProfileUsername || 'Registered Player');
 
-  const affectedGame: 'memory-match' | 'tic-tac-toe' | 'snake' | null =
+  const affectedGame: 'memory-match' | 'tic-tac-toe' | 'snake' | 'word-guessing' | null =
     parsed.affectedArea === 'memory-match' ||
     parsed.affectedArea === 'tic-tac-toe' ||
-    parsed.affectedArea === 'snake'
+    parsed.affectedArea === 'snake' ||
+    parsed.affectedArea === 'word-guessing'
       ? parsed.affectedArea
       : params.gameType === 'memory-match' ||
           params.gameType === 'tic-tac-toe' ||
-          params.gameType === 'snake'
+          params.gameType === 'snake' ||
+          params.gameType === 'word-guessing'
         ? params.gameType
         : null;
 

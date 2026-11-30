@@ -169,3 +169,27 @@ body {
 .arcade-scrollbar::-webkit-scrollbar-thumb:hover {
   background: rgba(86, 224, 203, 0.7);
 }
+
+/* Thin, muted-plum scrollbar for compact dialogs/modals */
+.modal-subtle-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(114, 98, 160, 0.38) transparent;
+}
+
+.modal-subtle-scrollbar::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+
+.modal-subtle-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.modal-subtle-scrollbar::-webkit-scrollbar-thumb {
+  background: rgba(114, 98, 160, 0.38);
+  border-radius: 9999px;
+}
+
+.modal-subtle-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: rgba(145, 128, 194, 0.58);
+}

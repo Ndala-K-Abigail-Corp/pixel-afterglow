@@ -20,6 +20,7 @@ export type FeedbackAffectedArea =
   | 'memory-match'
   | 'tic-tac-toe'
   | 'snake'
+  | 'word-guessing'
   | 'multiplayer'
   | 'chat-and-reactions'
   | 'achievements'
@@ -78,7 +79,7 @@ export interface FeedbackReportDocument {
   title: string;
   description: string;
   affectedArea: FeedbackAffectedArea;
-  affectedGame: 'memory-match' | 'tic-tac-toe' | 'snake' | null;
+  affectedGame: 'memory-match' | 'tic-tac-toe' | 'snake' | 'word-guessing' | null;
   reproductionSteps: string;
   expectedBehaviour: string;
   actualBehaviour: string;
@@ -137,6 +138,7 @@ export const FEEDBACK_AFFECTED_AREAS: ReadonlyArray<{
   { id: 'memory-match', label: 'Memory Match' },
   { id: 'tic-tac-toe', label: 'Tic-Tac-Toe' },
   { id: 'snake', label: 'Snake' },
+  { id: 'word-guessing', label: 'Word Guessing' },
   { id: 'multiplayer', label: 'Multiplayer' },
   { id: 'chat-and-reactions', label: 'Chat and Reactions' },
   { id: 'achievements', label: 'Achievements' },

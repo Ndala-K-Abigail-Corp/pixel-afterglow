@@ -194,6 +194,37 @@ export const AchievementBadgeIcon: React.FC<AchievementBadgeIconProps> = ({
             <rect x="4" y="13" width="8" height="2" fill={primary} />
           </>
         );
+      case 'word-grid':
+        return (
+          <>
+            <rect x="2" y="2" width="5" height="5" fill={primary} />
+            <rect x="9" y="2" width="5" height="5" fill={gold} />
+            <rect x="2" y="9" width="5" height="5" fill={gold} />
+            <rect x="9" y="9" width="5" height="5" fill={primary} />
+            <rect x="4" y="4" width="1" height="1" fill={dark} />
+            <rect x="11" y="11" width="1" height="1" fill={dark} />
+          </>
+        );
+      case 'word-spark':
+        return (
+          <>
+            <rect x="7" y="1" width="2" height="14" fill={gold} />
+            <rect x="1" y="7" width="14" height="2" fill={gold} />
+            <rect x="5" y="5" width="6" height="6" fill={primary} />
+            <rect x="7" y="7" width="2" height="2" fill={highlight} />
+          </>
+        );
+      case 'word-crown':
+        return (
+          <>
+            <rect x="2" y="10" width="12" height="3" fill={gold} />
+            <rect x="2" y="5" width="2" height="5" fill={primary} />
+            <rect x="7" y="3" width="2" height="7" fill={primary} />
+            <rect x="12" y="5" width="2" height="5" fill={primary} />
+            <rect x="4" y="8" width="8" height="2" fill={primary} />
+            <rect x="7" y="5" width="2" height="2" fill={highlight} />
+          </>
+        );
       default:
         return (
           <>

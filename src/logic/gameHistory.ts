@@ -20,6 +20,7 @@ import type {
   PlatformGameId,
   PlayerGameStatsDoc,
   PrivateSinglePlayerRecords,
+  SinglePlayerGameId,
 } from '../types/arcadePlatform';
 
 export const GAME_HISTORY_SUBCOLLECTION = 'gameHistory';
@@ -30,7 +31,7 @@ export const PRIVATE_RECORDS_DOC_ID = 'summary';
 const LOCAL_PRIVATE_RECORDS_PREFIX = 'pixel_afterglow_private_records_v1_';
 
 export function buildGameResultId(params: {
-  gameId: PlatformGameId;
+  gameId: SinglePlayerGameId;
   mode: GameModeCategory;
   sessionId: string;
   playerUid: string;
@@ -85,6 +86,14 @@ export function createEmptyPrivateSinglePlayerRecords(
       highestScore: 0,
       bestSurvivalTimeSeconds: null,
       longestSnakeLength: null,
+      lastPlayedAt: null,
+    },
+    wordGuessing: {
+      gamesPlayed: 0,
+      wins: 0,
+      losses: 0,
+      bestAttempts: null,
+      difficultiesCompleted: [],
       lastPlayedAt: null,
     },
     updatedAt: nowMs,
@@ -240,6 +249,49 @@ export function applySinglePlayerResultToPrivateRecords(
           draws: prev.draws + (result.outcome === 'draw' ? 1 : 0),
           currentWinStreak: nextStreak,
           bestWinStreak: nextBestStreak,
+          difficultiesCompleted,
+          lastPlayedAt: result.completedAt,
+        },
+        updatedAt: result.completedAt,
+      },
+    };
+  }
+
+  if (result.gameId === 'word-guessing') {
+    const prevWg = current.wordGuessing ?? {
+      gamesPlayed: 0,
+      wins: 0,
+      losses: 0,
+      bestAttempts: null,
+      difficultiesCompleted: [],
+      lastPlayedAt: null,
+    };
+    const won = result.outcome === 'win';
+    const attempts = result.metrics?.attempts;
+    const nextBestAttempts =
+      won && typeof attempts === 'number'
+        ? prevWg.bestAttempts === null
+          ? attempts
+          : Math.min(prevWg.bestAttempts, attempts)
+        : prevWg.bestAttempts;
+    if (won && typeof attempts === 'number' && (prevWg.bestAttempts === null || attempts < prevWg.bestAttempts)) {
+      isPersonalBest = true;
+    }
+    const difficulty = result.metrics?.difficulty;
+    const difficultiesCompleted =
+      won && difficulty && !prevWg.difficultiesCompleted.includes(difficulty)
+        ? [...prevWg.difficultiesCompleted, difficulty]
+        : prevWg.difficultiesCompleted;
+
+    return {
+      isPersonalBest,
+      records: {
+        ...current,
+        wordGuessing: {
+          gamesPlayed: prevWg.gamesPlayed + 1,
+          wins: prevWg.wins + (won ? 1 : 0),
+          losses: prevWg.losses + (result.outcome === 'loss' ? 1 : 0),
+          bestAttempts: nextBestAttempts,
           difficultiesCompleted,
           lastPlayedAt: result.completedAt,
         },

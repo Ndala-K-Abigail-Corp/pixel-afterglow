@@ -4,15 +4,40 @@
  */
 
 import React, { useEffect } from 'react';
-import { X, Sparkles, Terminal, ShieldCheck, Heart } from 'lucide-react';
+import { X, Sparkles, Terminal, ShieldCheck, Heart, RefreshCw } from 'lucide-react';
 import { getAppVersionInfo } from '../../logic/appVersion';
+import type { PwaUpdateDiagnostics } from '../../logic/pwaUpdateManager';
+import { useAuth } from '../../context/AuthContext';
 
 interface AboutModalProps {
   isOpen: boolean;
   onClose: () => void;
+  pwaDiagnostics?: PwaUpdateDiagnostics;
+  updateBannerVisible?: boolean;
+  onCheckForUpdates?: () => void;
 }
 
-export const AboutModal: React.FC<AboutModalProps> = ({ isOpen, onClose }) => {
+function isPwaDebugParamEnabled(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return new URLSearchParams(window.location.search).get('pwa-debug') === '1';
+  } catch {
+    return false;
+  }
+}
+
+export const AboutModal: React.FC<AboutModalProps> = ({
+  isOpen,
+  onClose,
+  pwaDiagnostics,
+  updateBannerVisible = false,
+  onCheckForUpdates,
+}) => {
+  const { isAdmin } = useAuth();
+  const showDiagnostics = Boolean(
+    pwaDiagnostics &&
+      (import.meta.env.DEV || isAdmin || isPwaDebugParamEnabled())
+  );
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -89,6 +114,61 @@ export const AboutModal: React.FC<AboutModalProps> = ({ isOpen, onClose }) => {
               Built with responsive CSS, semantic HTML5, high-contrast WCAG AA colors, visible focus rings, touch targets, and full keyboard navigation support.
             </p>
           </div>
+
+          {showDiagnostics && pwaDiagnostics && (
+            <div
+              className="bg-[#171329] p-4 rounded-xl border border-[#56E0CB]/45 space-y-2"
+              data-testid="pwa-diagnostics-panel"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-semibold text-[#56E0CB] text-xs uppercase tracking-wide">
+                  PWA Update Diagnostics
+                </h3>
+                {onCheckForUpdates && (
+                  <button
+                    type="button"
+                    onClick={onCheckForUpdates}
+                    data-testid="pwa-diagnostics-check-btn"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#292342] hover:bg-[#322B50] border border-[#56E0CB]/50 text-[11px] font-semibold text-[#56E0CB] cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" aria-hidden="true" />
+                    <span>Check Now</span>
+                  </button>
+                )}
+              </div>
+              <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] font-mono text-[#FFF0D7]/80">
+                <dt className="text-[#FFF0D7]/55">Build</dt>
+                <dd className="truncate">{pwaDiagnostics.appVersion} ({pwaDiagnostics.currentBuildId})</dd>
+                <dt className="text-[#FFF0D7]/55">Remote Build</dt>
+                <dd className="truncate">{pwaDiagnostics.remoteBuildId ?? '—'}</dd>
+                <dt className="text-[#FFF0D7]/55">SW Status</dt>
+                <dd>{pwaDiagnostics.swRegistrationStatus}</dd>
+                <dt className="text-[#FFF0D7]/55">Controller</dt>
+                <dd>{pwaDiagnostics.hasController ? 'active' : 'none'}</dd>
+                <dt className="text-[#FFF0D7]/55">Waiting / Installing</dt>
+                <dd>{pwaDiagnostics.waitingWorkerState ?? 'none'} / {pwaDiagnostics.installingWorkerState ?? 'none'}</dd>
+                <dt className="text-[#FFF0D7]/55">Last Check</dt>
+                <dd className="truncate">
+                  {pwaDiagnostics.lastCheckAt
+                    ? `${new Date(pwaDiagnostics.lastCheckAt).toLocaleTimeString()} (${pwaDiagnostics.lastCheckResult})`
+                    : pwaDiagnostics.lastCheckResult}
+                </dd>
+                <dt className="text-[#FFF0D7]/55">Banner Visible</dt>
+                <dd>{updateBannerVisible ? 'yes' : 'no'}</dd>
+                <dt className="text-[#FFF0D7]/55">Activation</dt>
+                <dd>
+                  {pwaDiagnostics.activationAttempted
+                    ? `${pwaDiagnostics.activationOutcome} (ctrl: ${pwaDiagnostics.controllerChanged ? 'yes' : 'no'})`
+                    : 'idle'}
+                </dd>
+              </dl>
+              {pwaDiagnostics.lastError && (
+                <p className="text-[11px] font-mono text-[#FF776E] break-words">
+                  Error: {pwaDiagnostics.lastError}
+                </p>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Footer actions */}

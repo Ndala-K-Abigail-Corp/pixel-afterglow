@@ -171,7 +171,109 @@ describe('PWA Update Management, Service Worker Lifecycle & Cache Strategy', () 
     // Duplicate controllerchange never causes a reload loop
     swContainer.dispatch('controllerchange');
     expect(reloadFn).toHaveBeenCalledTimes(1);
+    expect(controller.getState().diagnostics.controllerChanged).toBe(true);
+    expect(controller.getState().diagnostics.activationOutcome).toBe('controller-changed');
 
+    stop();
+  });
+
+  it('waits for an installing SW to reach waiting before sending SKIP_WAITING (prevents premature reload)', async () => {
+    const swContainer = createMockServiceWorkerEnv(true);
+    const reloadFn = vi.fn();
+    const postMessage = vi.fn(() => {
+      swContainer.dispatch('controllerchange');
+    });
+
+    const installingListeners = new Map<string, Set<EventListener>>();
+    const mockInstallingWorker = {
+      state: 'installing',
+      addEventListener: vi.fn((type: string, fn: EventListener) => {
+        if (!installingListeners.has(type)) installingListeners.set(type, new Set());
+        installingListeners.get(type)!.add(fn);
+      }),
+      removeEventListener: vi.fn((type: string, fn: EventListener) => {
+        installingListeners.get(type)?.delete(fn);
+      }),
+      postMessage,
+    };
+
+    const regListeners = new Map<string, Set<EventListener>>();
+    const mockRegistration = {
+      scope: '/',
+      update: vi.fn(async () => {}),
+      waiting: null as unknown as ServiceWorker | null,
+      installing: mockInstallingWorker as unknown as ServiceWorker | null,
+      active: { state: 'activated' } as unknown as ServiceWorker,
+      addEventListener: vi.fn((type: string, fn: EventListener) => {
+        if (!regListeners.has(type)) regListeners.set(type, new Set());
+        regListeners.get(type)!.add(fn);
+      }),
+      removeEventListener: vi.fn((type: string, fn: EventListener) => {
+        regListeners.get(type)?.delete(fn);
+      }),
+    };
+
+    const controller = createPwaUpdateController({
+      registerSwFn: vi.fn(async () => mockRegistration as unknown as ServiceWorkerRegistration),
+      enableSwRegistration: true,
+      fetchImpl: vi.fn(async () => ({
+        ok: true,
+        json: async () => ({ version: 'v2.2', buildId: 'build-200', builtAt: '' }),
+      })) as unknown as typeof fetch,
+      reloadFn,
+      currentBuildId: 'build-100',
+      waitForInstallTimeoutMs: 2_000,
+      activationConfirmTimeoutMs: 2_000,
+    });
+
+    const stop = controller.start();
+    await new Promise((r) => setTimeout(r, 0));
+
+    // Update detected via /version.json while SW is STILL installing
+    expect(controller.getState().updateAvailable).toBe(true);
+
+    // User clicks Update Now while SW is still installing -> must NOT reload yet!
+    const applyPromise = controller.applyUpdate();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(reloadFn).not.toHaveBeenCalled();
+    expect(postMessage).not.toHaveBeenCalled();
+
+    // Now installing SW finishes downloading and enters waiting state
+    mockInstallingWorker.state = 'installed';
+    mockRegistration.installing = null;
+    mockRegistration.waiting = mockInstallingWorker as unknown as ServiceWorker;
+    installingListeners.get('statechange')?.forEach((fn) => fn(new Event('statechange')));
+
+    await applyPromise;
+    expect(postMessage).toHaveBeenCalledWith({ type: 'SKIP_WAITING' });
+    expect(reloadFn).toHaveBeenCalledTimes(1);
+    expect(controller.getState().diagnostics.activationOutcome).toBe('controller-changed');
+
+    stop();
+  });
+
+  it('replies to PWA_CLIENT_HANDSHAKE so managed clients stay waiting while legacy PWAs unstick', () => {
+    const swContainer = createMockServiceWorkerEnv(true);
+    const controller = createPwaUpdateController({
+      enableSwRegistration: false,
+      fetchImpl: vi.fn(async () => ({ ok: false })) as unknown as typeof fetch,
+      currentBuildId: 'build-100',
+    });
+
+    const stop = controller.start();
+    const portPostMessage = vi.fn();
+    const messageHandler = (swContainer.addEventListener.mock.calls.find(
+      (c) => c[0] === 'message'
+    )?.[1] ?? null) as ((e: MessageEvent) => void) | null;
+    expect(messageHandler).toBeTruthy();
+
+    messageHandler?.({
+      data: { type: 'PWA_CLIENT_HANDSHAKE' },
+      ports: [{ postMessage: portPostMessage }],
+    } as unknown as MessageEvent);
+
+    expect(portPostMessage).toHaveBeenCalledWith({ managed: true });
     stop();
   });
 
