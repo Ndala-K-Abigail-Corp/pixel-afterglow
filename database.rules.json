@@ -1,0 +1,22 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "snakeSessions": {
+      "$roomCode": {
+        "state": {
+          ".read": "auth != null",
+          ".write": "auth != null && newData.child('hostUid').val() === auth.uid && (!data.exists() || data.child('hostUid').val() === auth.uid)",
+          ".validate": "newData.hasChildren(['sessionId', 'hostUid', 'roundNumber', 'tick', 'status', 'playerOrder', 'snakes', 'apples', 'obstacles', 'winnerUids', 'isDraw', 'updatedAt']) && newData.child('sessionId').isString() && newData.child('hostUid').isString() && newData.child('roundNumber').isNumber() && newData.child('roundNumber').val() >= 1 && newData.child('tick').isNumber() && newData.child('tick').val() >= 0 && (newData.child('status').val() === 'in_progress' || newData.child('status').val() === 'completed') && newData.child('isDraw').isBoolean() && newData.child('updatedAt').isNumber()"
+        },
+        "inputs": {
+          ".read": "auth != null",
+          "$playerUid": {
+            ".write": "auth != null && auth.uid === $playerUid && newData.child('uid').val() === auth.uid",
+            ".validate": "newData.hasChildren(['uid', 'sessionId', 'direction', 'seq', 'updatedAt']) && newData.child('uid').val() === $playerUid && newData.child('sessionId').isString() && (newData.child('direction').val() === 'up' || newData.child('direction').val() === 'down' || newData.child('direction').val() === 'left' || newData.child('direction').val() === 'right') && newData.child('seq').isNumber() && newData.child('seq').val() >= 1 && newData.child('updatedAt').isNumber()"
+          }
+        }
+      }
+    }
+  }
+}

@@ -981,14 +981,30 @@ export async function checkAndExpireRoomIfNeeded(
 }
 
 /**
- * Extracts the current monotonic round number from a room document (0 while in waiting room).
+ * Extracts the current monotonic round number from a room document (0 while in initial waiting room).
+ * Respects `room.roundNumber` set by `applyReturnRoomToWaiting` so `completed (round N) -> waiting (round N+1)`
+ * is always recognized as a forward lifecycle transition across Memory Match, Tic-Tac-Toe, and Snake.
  */
 export function getRoomRoundNumber(room: MultiplayerRoomDocument | null | undefined): number {
   if (!room) return 0;
+  const explicitRound =
+    typeof room.roundNumber === 'number' && Number.isFinite(room.roundNumber) && room.roundNumber >= 1
+      ? Math.floor(room.roundNumber)
+      : 0;
+
   if (room.gameType === 'memory-match') {
-    return room.memoryMatchState?.roundNumber ?? (room.status === 'waiting' ? 0 : 1);
+    const stateRound = room.memoryMatchState?.roundNumber ?? 0;
+    const derived = Math.max(explicitRound, stateRound);
+    return derived > 0 ? derived : room.status === 'waiting' ? 0 : 1;
   }
-  return room.ticTacToeState?.roundNumber ?? (room.status === 'waiting' ? 0 : 1);
+  if (room.gameType === 'snake') {
+    const resultRound = room.snakeMatchResult?.roundNumber ?? 0;
+    const derived = Math.max(explicitRound, resultRound);
+    return derived > 0 ? derived : room.status === 'waiting' ? 0 : 1;
+  }
+  const tttRound = room.ticTacToeState?.roundNumber ?? 0;
+  const derived = Math.max(explicitRound, tttRound);
+  return derived > 0 ? derived : room.status === 'waiting' ? 0 : 1;
 }
 
 /**

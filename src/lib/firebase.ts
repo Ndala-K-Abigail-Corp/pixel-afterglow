@@ -6,6 +6,7 @@
 import { initializeApp, getApps, getApp, type FirebaseApp, type FirebaseOptions } from 'firebase/app';
 import { getAuth, type Auth } from 'firebase/auth';
 import { getFirestore, type Firestore } from 'firebase/firestore';
+import { getDatabase, type Database } from 'firebase/database';
 import { initializeAppCheck, ReCaptchaV3Provider, type AppCheck } from 'firebase/app-check';
 
 export interface FirebaseEnvConfig {
@@ -15,6 +16,8 @@ export interface FirebaseEnvConfig {
   VITE_FIREBASE_STORAGE_BUCKET?: string;
   VITE_FIREBASE_MESSAGING_SENDER_ID?: string;
   VITE_FIREBASE_APP_ID?: string;
+  /** Optional Firebase Realtime Database URL for low-latency real-time game transport. */
+  VITE_FIREBASE_DATABASE_URL?: string;
   /** Optional reCAPTCHA v3 site key for Firebase App Check (inactive unless configured). */
   VITE_FIREBASE_APPCHECK_SITE_KEY?: string;
 }
@@ -54,6 +57,7 @@ function readEnvSource(customEnv?: FirebaseEnvConfig): FirebaseEnvConfig {
     VITE_FIREBASE_STORAGE_BUCKET: metaEnv.VITE_FIREBASE_STORAGE_BUCKET,
     VITE_FIREBASE_MESSAGING_SENDER_ID: metaEnv.VITE_FIREBASE_MESSAGING_SENDER_ID,
     VITE_FIREBASE_APP_ID: metaEnv.VITE_FIREBASE_APP_ID,
+    VITE_FIREBASE_DATABASE_URL: metaEnv.VITE_FIREBASE_DATABASE_URL,
     VITE_FIREBASE_APPCHECK_SITE_KEY: metaEnv.VITE_FIREBASE_APPCHECK_SITE_KEY,
   };
 }
@@ -81,6 +85,7 @@ export function isFirebaseConfigured(customEnv?: FirebaseEnvConfig): boolean {
  */
 export function buildFirebaseOptions(customEnv?: FirebaseEnvConfig): FirebaseOptions {
   const env = readEnvSource(customEnv);
+  const databaseURL = env.VITE_FIREBASE_DATABASE_URL?.trim();
   return {
     apiKey: env.VITE_FIREBASE_API_KEY?.trim() || undefined,
     authDomain: env.VITE_FIREBASE_AUTH_DOMAIN?.trim() || undefined,
@@ -88,7 +93,17 @@ export function buildFirebaseOptions(customEnv?: FirebaseEnvConfig): FirebaseOpt
     storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET?.trim() || undefined,
     messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID?.trim() || undefined,
     appId: env.VITE_FIREBASE_APP_ID?.trim() || undefined,
+    ...(databaseURL ? { databaseURL } : {}),
   };
+}
+
+export function isRealtimeDatabaseConfigured(customEnv?: FirebaseEnvConfig): boolean {
+  const env = readEnvSource(customEnv);
+  return (
+    isFirebaseConfigured(customEnv) &&
+    typeof env.VITE_FIREBASE_DATABASE_URL === 'string' &&
+    env.VITE_FIREBASE_DATABASE_URL.trim().length > 0
+  );
 }
 
 export const firebaseConfig: FirebaseOptions = buildFirebaseOptions();
@@ -96,6 +111,7 @@ export const firebaseConfig: FirebaseOptions = buildFirebaseOptions();
 let cachedApp: FirebaseApp | null = null;
 let cachedAuth: Auth | null = null;
 let cachedDb: Firestore | null = null;
+let cachedRtdb: Database | null = null;
 let cachedAppCheck: AppCheck | null = null;
 
 /**
@@ -170,6 +186,20 @@ export function getFirestoreDb(): Firestore {
 }
 
 /**
+ * Returns the singleton Firebase Realtime Database instance when `VITE_FIREBASE_DATABASE_URL`
+ * is configured, or `null` otherwise.
+ */
+export function getRealtimeDb(): Database | null {
+  if (!isRealtimeDatabaseConfigured()) {
+    return null;
+  }
+  if (!cachedRtdb) {
+    cachedRtdb = getDatabase(getFirebaseApp());
+  }
+  return cachedRtdb;
+}
+
+/**
  * Extracts and formats the full Firebase error details, including `error.code` and `error.message`.
  */
 export function formatFirebaseError(error: unknown): {
@@ -202,5 +232,6 @@ export function resetFirebaseSingletonsForTesting(): void {
   cachedApp = null;
   cachedAuth = null;
   cachedDb = null;
+  cachedRtdb = null;
   cachedAppCheck = null;
 }
