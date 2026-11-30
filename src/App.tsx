@@ -12,9 +12,12 @@ import { BrandPersonality } from './components/home/BrandPersonality';
 import { Footer } from './components/common/Footer';
 import type { ActiveArcadeLaunchContext } from './components/arcade/ArcadeRoomsView';
 import { AboutModal } from './components/common/AboutModal';
+import { UpdateNotificationBanner } from './components/common/UpdateNotificationBanner';
+import { ChunkErrorBoundary } from './components/common/ChunkErrorBoundary';
 import { AuthProfileModal } from './components/auth/AuthProfileModal';
 import { AudioProvider } from './context/AudioContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { usePwaUpdates } from './logic/pwaUpdateManager';
 import {
   DashboardSidebar,
   DashboardMobileBottomNav,
@@ -303,6 +306,15 @@ function AppShell() {
   const isAuthenticatedDashboardView =
     currentView === 'dashboard' && isSignedInAccount && Boolean(profile);
 
+  const isActiveGameplay =
+    currentView === 'game-tic-tac-toe' ||
+    currentView === 'game-memory-match' ||
+    currentView === 'game-snake' ||
+    currentView === 'arcade-rooms' ||
+    (isAuthenticatedDashboardView && dashboardSection === 'my-rooms');
+
+  const pwaUpdates = usePwaUpdates({ isActiveGameplay });
+
   const handleSelectDashboardSection = (sec: DashboardSection) => {
     setReturnToArcadeRoomId(null);
     setDashboardSection(sec);
@@ -362,7 +374,8 @@ function AppShell() {
             />
           }
         >
-          <Suspense fallback={<RouteLoadingFallback />}>
+          <ChunkErrorBoundary>
+            <Suspense fallback={<RouteLoadingFallback />}>
               {dashboardSection === 'arcade-home' && (
                 <ArcadeHomeView
                   profile={profile}
@@ -451,7 +464,8 @@ function AppShell() {
                   onSignedOut={handleNavigatePublicHome}
                 />
               )}
-          </Suspense>
+            </Suspense>
+          </ChunkErrorBoundary>
         </DashboardLayout>
       ) : (
         <>
@@ -513,7 +527,8 @@ function AppShell() {
 
           {/* Main View Area */}
           <main className="flex-1 w-full max-w-full">
-            <Suspense fallback={<RouteLoadingFallback />}>
+            <ChunkErrorBoundary>
+              <Suspense fallback={<RouteLoadingFallback />}>
             {currentView === 'home' && (
               <>
                 <Hero onLetsPlay={handleScrollToGames} />
@@ -627,7 +642,8 @@ function AppShell() {
                 </div>
               </>
             )}
-            </Suspense>
+              </Suspense>
+            </ChunkErrorBoundary>
           </main>
 
           {/* Footer: displayed ONLY on the public homepage */}
@@ -642,6 +658,19 @@ function AppShell() {
       <AuthProfileModal
         isOpen={isAuthModalOpen || needsProfileCompletion}
         onClose={() => setIsAuthModalOpen(false)}
+      />
+
+      {/* Non-Disruptive PWA Update Notification */}
+      <UpdateNotificationBanner
+        updateAvailable={pwaUpdates.updateAvailable}
+        isUpdating={pwaUpdates.isUpdating}
+        dismissed={pwaUpdates.dismissed}
+        deferredUntilSafe={pwaUpdates.deferredUntilSafe}
+        isActiveGameplay={isActiveGameplay}
+        onUpdateNow={() => void pwaUpdates.applyUpdate()}
+        onDeferUntilSafe={pwaUpdates.deferUpdateUntilSafe}
+        onCancelDefer={pwaUpdates.cancelDeferredUpdate}
+        onDismiss={pwaUpdates.dismissUpdate}
       />
     </div>
   );
