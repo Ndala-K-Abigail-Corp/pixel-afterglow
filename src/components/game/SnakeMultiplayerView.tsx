@@ -47,6 +47,7 @@ import {
 import {
   advanceVisualSnakeFrame,
   getActiveSnakeSyncTransport,
+  initializeSnakeRealtimeSession,
   MAX_VISUAL_PREDICTION_TICKS,
   publishAuthoritativeSnakeState,
   shouldAcceptAuthoritativeSnakeState,
@@ -172,6 +173,22 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
     playClick();
     setActionError(null);
 
+    // Pre-authorize current participants in RTDB `meta` BEFORE Firestore transitions
+    // the room to `in_progress`, eliminating any startup PERMISSION_DENIED race on guests.
+    const preRoundNumber = Math.max(1, Math.floor(room.roundNumber ?? 1));
+    await initializeSnakeRealtimeSession({
+      roomCode: room.roomCode,
+      sessionId: `pending_${room.roomCode}_r${preRoundNumber}`,
+      roundNumber: preRoundNumber,
+      hostUid: room.hostUid,
+      playerOrder: room.playerOrder,
+      status: 'waiting',
+      createdAt: room.createdAt,
+      clearInputs: true,
+    }).catch(() => {
+      // Non-fatal: Firestore fallback or guest retry handles transient RTDB errors
+    });
+
     let activeRoom: typeof room;
     try {
       const started = await startSnakeMultiplayerRoom(room.roomCode);
@@ -208,6 +225,22 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
     const freshArena = createSharedMultiplayerSnakeArenaFromRoom(activeRoom);
     authoritativeArenaRef.current = freshArena;
     setArena(freshArena);
+
+    // Commit active session metadata in RTDB (`status: 'in_progress'`, exact `sessionId`,
+    // and clean `inputs`) before publishing the first authoritative tick snapshot.
+    await initializeSnakeRealtimeSession({
+      roomCode: activeRoom.roomCode,
+      sessionId: freshArena.sessionId,
+      roundNumber: freshArena.roundNumber,
+      hostUid: activeRoom.hostUid,
+      playerOrder: activeRoom.playerOrder,
+      status: 'in_progress',
+      createdAt: activeRoom.createdAt,
+      clearInputs: true,
+    }).catch(() => {
+      // Transient RTDB meta write error must not crash the host
+    });
+
     schedulePublishState(activeRoom.roomCode, freshArena, activeRoom.hostUid);
   };
 
@@ -306,6 +339,16 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
       }
 
       const waiting = await returnRoomToWaiting(room.roomCode);
+      void initializeSnakeRealtimeSession({
+        roomCode: waiting.roomCode,
+        sessionId: arena?.sessionId ?? `waiting_${waiting.roomCode}_r${waiting.roundNumber ?? 1}`,
+        roundNumber: Math.max(1, Math.floor(waiting.roundNumber ?? 1)),
+        hostUid: waiting.hostUid,
+        playerOrder: waiting.playerOrder,
+        status: 'waiting',
+        createdAt: waiting.createdAt,
+        clearInputs: true,
+      }).catch(() => {});
       syncRoom?.(waiting);
       authoritativeArenaRef.current = null;
       visualAheadStepsRef.current = 0;
@@ -332,6 +375,16 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
 
     const persistRoomCompletion = async () => {
       try {
+        void initializeSnakeRealtimeSession({
+          roomCode: room.roomCode,
+          sessionId: arena.sessionId,
+          roundNumber: arena.roundNumber,
+          hostUid: room.hostUid,
+          playerOrder: room.playerOrder,
+          status: 'completed',
+          createdAt: room.createdAt,
+        }).catch(() => {});
+
         const completedRoom = await completeSnakeMultiplayerRoom(room.roomCode, {
           sessionId: arena.sessionId,
           roundNumber: arena.roundNumber,
@@ -652,7 +705,21 @@ export const SnakeMultiplayerView: React.FC<SnakeMultiplayerViewProps> = () => {
           onToggleReady={handleToggleReady}
           onStartGame={handleStartGame}
           onLeaveRoom={leaveRoom}
-          onCloseRoom={closeRoom}
+          onCloseRoom={async () => {
+            if (room && isHost) {
+              await initializeSnakeRealtimeSession({
+                roomCode: room.roomCode,
+                sessionId: arena?.sessionId ?? `closed_${room.roomCode}`,
+                roundNumber: Math.max(1, Math.floor(room.roundNumber ?? 1)),
+                hostUid: room.hostUid,
+                playerOrder: room.playerOrder,
+                status: 'closed',
+                createdAt: room.createdAt,
+                clearInputs: true,
+              }).catch(() => {});
+            }
+            await closeRoom();
+          }}
           onClearError={() => {
             setActionError(null);
             clearError();

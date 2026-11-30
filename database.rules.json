@@ -4,17 +4,48 @@
     ".write": false,
     "snakeSessions": {
       "$roomCode": {
+        ".read": "auth != null && (data.child('meta/hostUid').val() === auth.uid || data.child('meta/participants/' + auth.uid).val() === true)",
+        ".validate": "$roomCode.matches(/^[A-Z0-9]{4,12}$/)",
+        "meta": {
+          ".write": "auth != null && newData.exists() && newData.child('hostUid').val() === auth.uid && (!data.exists() || (data.child('hostUid').val() === auth.uid && data.child('status').val() !== 'closed'))",
+          ".validate": "newData.hasChildren(['roomCode', 'sessionId', 'roundNumber', 'hostUid', 'participants', 'status', 'createdAt', 'updatedAt']) && newData.child('roomCode').val() === $roomCode && newData.child('sessionId').isString() && newData.child('sessionId').val().length >= 4 && newData.child('sessionId').val().length <= 128 && newData.child('roundNumber').isNumber() && newData.child('roundNumber').val() >= 1 && (!data.exists() || newData.child('roundNumber').val() >= data.child('roundNumber').val()) && newData.child('hostUid').isString() && newData.child('participants/' + auth.uid).val() === true && (newData.child('status').val() === 'waiting' || newData.child('status').val() === 'in_progress' || newData.child('status').val() === 'completed' || newData.child('status').val() === 'closed') && newData.child('createdAt').isNumber() && (!data.exists() || newData.child('createdAt').val() === data.child('createdAt').val()) && newData.child('updatedAt').isNumber()",
+          "roomCode": { ".validate": "newData.isString()" },
+          "sessionId": { ".validate": "newData.isString()" },
+          "roundNumber": { ".validate": "newData.isNumber()" },
+          "hostUid": { ".validate": "newData.isString()" },
+          "status": { ".validate": "newData.isString()" },
+          "createdAt": { ".validate": "newData.isNumber()" },
+          "updatedAt": { ".validate": "newData.isNumber()" },
+          "participants": {
+            "$participantUid": {
+              ".validate": "$participantUid.matches(/^[A-Za-z0-9_-]{1,128}$/) && newData.isBoolean() && newData.val() === true"
+            }
+          },
+          "$other": {
+            ".validate": false
+          }
+        },
         "state": {
-          ".read": "auth != null",
-          ".write": "auth != null && newData.child('hostUid').val() === auth.uid && (!data.exists() || data.child('hostUid').val() === auth.uid)",
-          ".validate": "newData.hasChildren(['sessionId', 'hostUid', 'roundNumber', 'tick', 'status', 'playerOrder', 'snakes', 'apples', 'obstacles', 'winnerUids', 'isDraw', 'updatedAt']) && newData.child('sessionId').isString() && newData.child('hostUid').isString() && newData.child('roundNumber').isNumber() && newData.child('roundNumber').val() >= 1 && newData.child('tick').isNumber() && newData.child('tick').val() >= 0 && (newData.child('status').val() === 'in_progress' || newData.child('status').val() === 'completed') && newData.child('isDraw').isBoolean() && newData.child('updatedAt').isNumber()"
+          ".write": "auth != null && newData.exists() && root.child('snakeSessions/' + $roomCode + '/meta/hostUid').val() === auth.uid && newData.child('hostUid').val() === auth.uid && (root.child('snakeSessions/' + $roomCode + '/meta/status').val() === 'in_progress' || root.child('snakeSessions/' + $roomCode + '/meta/status').val() === 'completed')",
+          ".validate": "newData.hasChildren(['sessionId', 'hostUid', 'roundNumber', 'tick', 'status', 'playerOrder', 'snakes', 'isDraw', 'updatedAt']) && newData.child('sessionId').isString() && newData.child('sessionId').val() === root.child('snakeSessions/' + $roomCode + '/meta/sessionId').val() && newData.child('hostUid').isString() && newData.child('roundNumber').isNumber() && newData.child('roundNumber').val() >= 1 && newData.child('roundNumber').val() === root.child('snakeSessions/' + $roomCode + '/meta/roundNumber').val() && newData.child('tick').isNumber() && newData.child('tick').val() >= 0 && (newData.child('status').val() === 'in_progress' || newData.child('status').val() === 'completed') && newData.child('isDraw').isBoolean() && newData.child('updatedAt').isNumber() && (!data.exists() || data.child('sessionId').val() !== newData.child('sessionId').val() || (data.child('status').val() !== 'completed' && (newData.child('tick').val() > data.child('tick').val() || (newData.child('tick').val() === data.child('tick').val() && newData.child('status').val() === 'completed'))))"
         },
         "inputs": {
-          ".read": "auth != null",
+          ".write": "auth != null && !newData.exists() && root.child('snakeSessions/' + $roomCode + '/meta/hostUid').val() === auth.uid",
           "$playerUid": {
-            ".write": "auth != null && auth.uid === $playerUid && newData.child('uid').val() === auth.uid",
-            ".validate": "newData.hasChildren(['uid', 'sessionId', 'direction', 'seq', 'updatedAt']) && newData.child('uid').val() === $playerUid && newData.child('sessionId').isString() && (newData.child('direction').val() === 'up' || newData.child('direction').val() === 'down' || newData.child('direction').val() === 'left' || newData.child('direction').val() === 'right') && newData.child('seq').isNumber() && newData.child('seq').val() >= 1 && newData.child('updatedAt').isNumber()"
+            ".write": "auth != null && newData.exists() && auth.uid === $playerUid && root.child('snakeSessions/' + $roomCode + '/meta/participants/' + auth.uid).val() === true && root.child('snakeSessions/' + $roomCode + '/meta/status').val() === 'in_progress'",
+            ".validate": "newData.hasChildren(['uid', 'sessionId', 'direction', 'seq', 'updatedAt']) && newData.child('uid').val() === $playerUid && newData.child('sessionId').isString() && newData.child('sessionId').val() === root.child('snakeSessions/' + $roomCode + '/meta/sessionId').val() && (newData.child('direction').val() === 'up' || newData.child('direction').val() === 'down' || newData.child('direction').val() === 'left' || newData.child('direction').val() === 'right') && newData.child('seq').isNumber() && newData.child('seq').val() >= 1 && (!data.exists() || data.child('sessionId').val() !== newData.child('sessionId').val() || newData.child('seq').val() > data.child('seq').val()) && newData.child('updatedAt').isNumber()",
+            "uid": { ".validate": "newData.isString()" },
+            "sessionId": { ".validate": "newData.isString()" },
+            "direction": { ".validate": "newData.isString()" },
+            "seq": { ".validate": "newData.isNumber()" },
+            "updatedAt": { ".validate": "newData.isNumber()" },
+            "$other": {
+              ".validate": false
+            }
           }
+        },
+        "$other": {
+          ".validate": false
         }
       }
     }
